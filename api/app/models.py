@@ -1,0 +1,242 @@
+"""Core data model.
+
+Money is stored as Numeric(18, 8) USD. GPU rental is priced per-second at
+sub-cent granularity, so cents are too coarse to accumulate in; balances are
+rounded to cents only for display and payout.
+"""
+import datetime as dt
+import secrets
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+)
+from sqlalchemy.orm import relationship
+
+from .db import Base
+
+MONEY = Numeric(18, 8)
+
+
+def _now():
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def new_key(prefix: str) -> str:
+    return f"{prefix}_{secrets.token_urlsafe(24)}"
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True)
+    email = Column(String(255), unique=True, nullable=False)
+    api_key = Column(String(64), unique=True, nullable=False, default=lambda: new_key("vk"))
+    # Renter-side prepaid balance.
+    credit = Column(MONEY, nullable=False, default=0)
+    # Host-side accrued earnings, paid out separately.
+    earnings = Column(MONEY, nullable=False, default=0)
+    is_host = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+
+    machines = relationship("Machine", back_populates="host", cascade="all, delete-orphan")
+    instances = relationship("Instance", back_populates="renter")
+
+
+class Machine(Base):
+    """A physical host offered by a provider.
+
+    Offers are not stored: they are synthesised at search time from a machine's
+    spare capacity, because a machine can carry several independent rental
+    contracts at once (slicing).
+    """
+
+    __tablename__ = "machines"
+
+    id = Column(Integer, primary_key=True)
+    host_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    machine_key = Column(String(64), unique=True, nullable=False, default=lambda: new_key("mk"))
+    hostname = Column(String(255))
+
+    # --- hardware, as reported by the agent ---
+    gpu_name = Column(String(64), nullable=False, default="UNKNOWN")
+    num_gpus = Column(Integer, nullable=False, default=0)
+    gpu_ram_mb = Column(Integer, nullable=False, default=0)
+    gpu_arch = Column(String(16), default="nvidia")
+    cuda_max_good = Column(Float, default=0.0)
+    driver_version = Column(String(32))
+    compute_cap = Column(Integer, default=0)
+    cpu_name = Column(String(96))
+    cpu_cores = Column(Integer, default=0)
+    cpu_ram_mb = Column(Integer, default=0)
+    disk_name = Column(String(96))
+    disk_space_gb = Column(Float, default=0.0)
+    disk_bw_mbps = Column(Float, default=0.0)
+    pcie_bw_gbps = Column(Float, default=0.0)
+    inet_down_mbps = Column(Float, default=0.0)
+    inet_up_mbps = Column(Float, default=0.0)
+    geolocation = Column(String(64))
+    public_ipaddr = Column(String(64))
+    direct_port_count = Column(Integer, default=0)
+    # Whether `docker run --gpus` actually works here. A healthy driver does not
+    # imply a working NVIDIA Container Toolkit, and only the latter is rentable.
+    gpu_passthrough = Column(Boolean, nullable=False, default=False)
+    passthrough_msg = Column(String(255))
+
+    # --- scoring ---
+    dlperf = Column(Float, nullable=False, default=0.0)
+    reliability = Column(Float, nullable=False, default=1.0)
+    verified = Column(Boolean, nullable=False, default=False)
+
+    # --- host-set pricing ---
+    dph_base = Column(MONEY, nullable=False, default=0)  # USD per GPU-hour
+    storage_cost = Column(MONEY, nullable=False, default=0)  # USD per GB-month
+    inet_up_cost = Column(MONEY, nullable=False, default=0)  # USD per TB
+    inet_down_cost = Column(MONEY, nullable=False, default=0)  # USD per TB
+    min_gpu = Column(Integer, nullable=False, default=1)  # slicing granularity
+
+    listed = Column(Boolean, nullable=False, default=False)
+    last_heartbeat = Column(DateTime(timezone=True))
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+
+    host = relationship("User", back_populates="machines")
+    instances = relationship("Instance", back_populates="machine")
+
+    HEARTBEAT_TIMEOUT = 60  # seconds before a machine counts as offline
+
+    @property
+    def online(self) -> bool:
+        if self.last_heartbeat is None:
+            return False
+        hb = self.last_heartbeat
+        if hb.tzinfo is None:
+            hb = hb.replace(tzinfo=dt.timezone.utc)
+        return (_now() - hb).total_seconds() < self.HEARTBEAT_TIMEOUT
+
+    def gpus_rented(self) -> int:
+        return sum(i.num_gpus for i in self.instances if i.holds_capacity)
+
+    def gpus_available(self) -> int:
+        return max(0, self.num_gpus - self.gpus_rented())
+
+
+class Template(Base):
+    __tablename__ = "templates"
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String(128), nullable=False)
+    image = Column(String(255), nullable=False)
+    onstart = Column(Text)
+    ports = Column(JSON, default=list)  # ["8080/tcp", ...]
+    env = Column(JSON, default=dict)
+    use_ssh = Column(Boolean, default=True)
+    use_jupyter = Column(Boolean, default=False)
+    recommended_disk_gb = Column(Float, default=10.0)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+
+
+# Instance lifecycle, mirroring the states the real API exposes.
+#   None -> "loading" -> "running"
+#   plus "exited" (container died), "unknown" (no heartbeat), "offline" (host gone)
+ACTIVE_STATUSES = ("loading", "running", "exited", "unknown", "offline", "stopped")
+
+
+class Instance(Base):
+    __tablename__ = "instances"
+
+    id = Column(Integer, primary_key=True)
+    renter_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    machine_id = Column(Integer, ForeignKey("machines.id"), nullable=False)
+
+    num_gpus = Column(Integer, nullable=False, default=1)
+    gpu_idxs = Column(JSON, default=list)
+    image = Column(String(255), nullable=False)
+    disk_gb = Column(Float, nullable=False, default=10.0)
+    onstart = Column(Text)
+    env = Column(JSON, default=dict)
+    label = Column(String(128))
+
+    # Requested internal ports, e.g. ["22/tcp", "8080/tcp"].
+    ports = Column(JSON, default=list)
+    # Realised mapping {"22/tcp": 41022}, filled in by the agent.
+    port_map = Column(JSON, default=dict)
+    ssh_host = Column(String(64))
+    ssh_port = Column(Integer)
+    container_id = Column(String(80))
+
+    intended_status = Column(String(16), nullable=False, default="running")
+    actual_status = Column(String(16))
+    status_msg = Column(Text)
+
+    # Contract terms are locked at rental time and never re-read from the machine.
+    dph_locked = Column(MONEY, nullable=False, default=0)
+    storage_cost_locked = Column(MONEY, nullable=False, default=0)
+    inet_up_cost_locked = Column(MONEY, nullable=False, default=0)
+    inet_down_cost_locked = Column(MONEY, nullable=False, default=0)
+
+    # Metered totals, for reporting.
+    cost_compute = Column(MONEY, nullable=False, default=0)
+    cost_storage = Column(MONEY, nullable=False, default=0)
+    cost_bandwidth = Column(MONEY, nullable=False, default=0)
+    # Cumulative counters reported by the agent, and the high-water mark that
+    # has already been billed. Bandwidth is charged on the delta between them.
+    bytes_up = Column(Numeric(20, 0), nullable=False, default=0)
+    bytes_down = Column(Numeric(20, 0), nullable=False, default=0)
+    billed_bytes_up = Column(Numeric(20, 0), nullable=False, default=0)
+    billed_bytes_down = Column(Numeric(20, 0), nullable=False, default=0)
+
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+    started_at = Column(DateTime(timezone=True))
+    last_billed_at = Column(DateTime(timezone=True))
+    destroyed_at = Column(DateTime(timezone=True))
+
+    renter = relationship("User", back_populates="instances")
+    machine = relationship("Machine", back_populates="instances")
+
+    @property
+    def holds_capacity(self) -> bool:
+        """A stopped instance still occupies its GPUs; a destroyed one does not."""
+        return self.destroyed_at is None
+
+    @property
+    def bills_compute(self) -> bool:
+        return self.destroyed_at is None and self.actual_status == "running"
+
+    @property
+    def bills_storage(self) -> bool:
+        """Storage bills while the instance exists, running or not."""
+        return self.destroyed_at is None
+
+
+class Ledger(Base):
+    """Double-entry-ish audit trail. Every metering tick writes matching rows.
+
+    A compute charge of $X writes: renter -X, host +X*(1-take), platform +X*take.
+    Summing `amount` over all rows for an instance must be zero.
+    """
+
+    __tablename__ = "ledger"
+
+    id = Column(Integer, primary_key=True)
+    ts = Column(DateTime(timezone=True), nullable=False, default=_now)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    instance_id = Column(Integer, ForeignKey("instances.id"))
+    party = Column(String(16), nullable=False)  # renter | host | platform
+    kind = Column(String(16), nullable=False)  # compute|storage|bandwidth|topup|payout
+    amount = Column(MONEY, nullable=False)  # signed USD
+    note = Column(Text)
+
+
+Index("ix_ledger_instance", Ledger.instance_id)
+Index("ix_ledger_user", Ledger.user_id)
+Index("ix_instances_renter", Instance.renter_id)
+Index("ix_machines_listed", Machine.listed)
