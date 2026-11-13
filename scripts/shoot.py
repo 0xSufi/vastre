@@ -7,6 +7,7 @@ CDP, then navigate to each page.
 """
 import base64
 import json
+import os
 import subprocess
 import sys
 import time
@@ -91,12 +92,12 @@ def main():
         tab.goto(base, settle=2.5)
         tab.eval(f"localStorage.setItem('vastre_key', {json.dumps(key)})")
 
-        pages = {
-            "search": "/create",
-            "instances": "/instances",
-            "billing": "/billing",
-            "machines": "/machines",
-        }
+        pages = dict(
+            p.split("=", 1) for p in (
+                os.environ.get("SHOOT_PAGES")
+                or "search=/create,instances=/instances,billing=/billing,machines=/machines"
+            ).split(",")
+        )
         for name, path in pages.items():
             tab.goto(f"{base}{path}", settle=4.0)
             out = outdir / f"{name}.png"
