@@ -1,0 +1,61 @@
+// Thin API client. The key lives in localStorage; there is no session cookie,
+// which keeps the console and the CLI on exactly the same auth path.
+const BASE = "";
+
+export function getKey() {
+  try {
+    return localStorage.getItem("vastre_key") || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setKey(k) {
+  try {
+    localStorage.setItem("vastre_key", k);
+  } catch {
+    /* private mode */
+  }
+}
+
+async function req(method, path, body) {
+  const res = await fetch(`${BASE}${path}`, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${getKey()}`,
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let data;
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { detail: text };
+  }
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  return data;
+}
+
+export const api = {
+  me: () => req("GET", "/api/v0/users/current/"),
+  addCredit: (amount) => req("POST", "/api/v0/users/current/credit/", { amount }),
+  offers: (query) => req("POST", "/api/v0/bundles/", query || {}),
+  instances: () => req("GET", "/api/v0/instances/"),
+  instance: (id) => req("GET", `/api/v0/instances/${id}/`),
+  charges: (id) => req("GET", `/api/v0/instances/${id}/charges/`),
+  createInstance: (payload) => req("PUT", "/api/v0/instances/", payload),
+  manage: (id, state) => req("PUT", `/api/v0/instances/${id}/`, { state }),
+  destroy: (id) => req("DELETE", `/api/v0/instances/${id}/`),
+  machines: () => req("GET", "/api/v0/machines/"),
+  listMachine: (id, payload) => req("PUT", `/api/v0/machines/${id}/asks/`, payload),
+  unlistMachine: (id) => req("DELETE", `/api/v0/machines/${id}/asks/`),
+  billing: () => req("GET", "/api/v0/billing/"),
+};
+
+export const usd = (v, places = 4) =>
+  `$${Number(v || 0).toLocaleString("en-US", {
+    minimumFractionDigits: places,
+    maximumFractionDigits: places,
+  })}`;
