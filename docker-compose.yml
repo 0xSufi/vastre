@@ -5,11 +5,10 @@
 # That mirrors how a real host daemon works: it is a privileged process on the
 # machine it rents out, not a sandbox.
 #
-# The schema version is pinned so this file also parses under the legacy
-# docker-compose v1.29, which still ships as the default on several distros and
-# refuses `depends_on: condition:` without it. Compose v2 ignores the key with a
-# deprecation warning. Use `make up`, which picks whichever binary is present.
-version: "2.4"
+# Compose v2 is required. The legacy docker-compose v1.29 cannot run this at all
+# against Docker 25+ — it reads `ContainerConfig` from image inspect, which was
+# removed — so there is no `version:` key here to appease it. `make up` picks
+# whichever compose binary is present and this file targets the v2 schema.
 
 services:
   db:

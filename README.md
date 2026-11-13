@@ -174,10 +174,15 @@ scripts/       demo.py (the 8 steps), shoot.py (screenshots)
 tests/         billing math, filter grammar, integration
 ```
 
-## Ports
+## Configuration
 
-`API_PORT` (8000), `WEB_PORT` (5173), `DB_PORT` (55432) are all overridable:
+Copy `.env.example` to `.env`; compose reads it automatically. Override any port
+that collides with something already running on your machine:
 
 ```
-WEB_PORT=5190 make up
+WEB_PORT=5190
+API_PORT=8000
+DB_PORT=55432
 ```
+
+Compose v2 is required — see Known rough edges.
