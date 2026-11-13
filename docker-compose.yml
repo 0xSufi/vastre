@@ -1,0 +1,84 @@
+# Full stack: Postgres, control plane, console, and one host agent.
+#
+# The agent runs as a container but mounts the host's docker socket, so the
+# instances it launches are siblings on the host rather than nested containers.
+# That mirrors how a real host daemon works: it is a privileged process on the
+# machine it rents out, not a sandbox.
+#
+# The schema version is pinned so this file also parses under the legacy
+# docker-compose v1.29, which still ships as the default on several distros and
+# refuses `depends_on: condition:` without it. Compose v2 ignores the key with a
+# deprecation warning. Use `make up`, which picks whichever binary is present.
+version: "2.4"
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: vast
+      POSTGRES_PASSWORD: vast
+      POSTGRES_DB: vast
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vast"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    ports:
+      - "${DB_PORT:-55432}:5432"
+
+  api:
+    image: vastre/api:dev
+    build:
+      context: ./api
+    environment:
+      DATABASE_URL: postgresql+psycopg://vast:vast@db:5432/vast
+      METER_INTERVAL: "1.0"
+      # Demo hosts rarely have the NVIDIA Container Toolkit installed. Never
+      # set this in a real deployment: it lets a machine advertise GPUs it
+      # cannot actually place a container on.
+      ALLOW_NO_GPU_PASSTHROUGH: "${ALLOW_NO_GPU_PASSTHROUGH:-1}"
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${API_PORT:-8000}:8000"
+
+  web:
+    image: vastre/web:dev
+    build:
+      context: ./web
+    depends_on:
+      - api
+    ports:
+      - "${WEB_PORT:-5173}:80"
+
+  agent:
+    image: vastre/agent:dev
+    build:
+      context: ./agent
+    # Needs the host docker socket to launch rentals, and host networking so the
+    # ports it maps are reachable at the machine's real address.
+    network_mode: host
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - agentstate:/var/lib/vastre
+    environment:
+      VASTRE_SERVER: "http://localhost:8000"
+      # Set this to a host account's API key before starting the agent service.
+      # Left empty the agent exits immediately with an explanatory message,
+      # which keeps `up db api web` working without one.
+      VASTRE_API_KEY: "${VASTRE_API_KEY:-}"
+      AGENT_STATE_DIR: /var/lib/vastre
+      HEARTBEAT_INTERVAL: "3"
+      PORT_RANGE_START: "41000"
+      PORT_RANGE_END: "41100"
+      SIMULATE_GPU: "${SIMULATE_GPU:-}"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  agentstate:

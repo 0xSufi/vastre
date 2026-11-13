@@ -88,8 +88,12 @@ def main():
     except Exception:
         fail(f"control plane not reachable at {API}")
 
-    host = call("POST", f"/api/v0/users/?email=demo-host@example.com&is_host=true")
-    renter = call("POST", "/api/v0/users/?email=demo-renter@example.com")
+    # Fresh accounts per run. The final assertions compare account-level balance
+    # deltas against this contract's ledger, so a reused account carrying
+    # charges from an earlier run would make them disagree for no good reason.
+    run_id = os.urandom(4).hex()
+    host = call("POST", f"/api/v0/users/?email=demo-host-{run_id}@example.com&is_host=true")
+    renter = call("POST", f"/api/v0/users/?email=demo-renter-{run_id}@example.com")
     hk, rk = host["api_key"], renter["api_key"]
     os.makedirs(".demo", exist_ok=True)
     open(".demo/host.key", "w").write(hk)
@@ -117,10 +121,18 @@ def main():
     if boot.returncode != 0:
         fail(f"agent failed: {(boot.stderr or '')[-400:]}")
 
+    # Use the machine this agent just claimed, not simply the host's first one:
+    # a host accumulates machines across runs and the older ones are offline.
+    state_path = os.path.join(agent_state, "machine.json")
+    try:
+        claimed_id = json.load(open(state_path))["machine_id"]
+    except (OSError, ValueError, KeyError):
+        fail(f"agent wrote no machine id to {state_path}")
+
     machines = call("GET", "/api/v0/machines/", key=hk)["machines"]
-    if not machines:
-        fail("agent registered no machine")
-    m = machines[0]
+    m = next((x for x in machines if x["id"] == claimed_id), None)
+    if m is None:
+        fail(f"machine {claimed_id} not visible to the host account")
     ok(f"machine {m['id']}: {m['num_gpus']}x {m['gpu_name']}, dlperf {m['dlperf']}")
     if m["unmet_requirements"]:
         info(f"{YELLOW}unmet: {m['unmet_requirements']}{RESET}")

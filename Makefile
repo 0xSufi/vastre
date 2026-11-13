@@ -1,0 +1,85 @@
+PY ?= .venv/bin/python
+PIP ?= .venv/bin/pip
+API ?= http://localhost:8000
+
+# Compose ships either as the `docker compose` plugin (v2) or the standalone
+# `docker-compose` binary (v1). Pick whichever this machine actually has.
+COMPOSE := $(shell docker compose version >/dev/null 2>&1 && echo "docker compose" || echo "docker-compose")
+
+.PHONY: help venv dev-api dev-agent dev-web test demo up down logs clean fleet shots build
+
+help:
+	@echo "make venv      - create .venv and install python deps"
+	@echo "make test      - run unit tests"
+	@echo "make up        - bring up db + api + web in docker compose"
+	@echo "make demo      - run the full 8-step rental loop end to end"
+	@echo "make dev-api   - run the control plane locally"
+	@echo "make dev-agent - run a host agent locally (needs VASTRE_API_KEY)"
+	@echo "make dev-web   - run the console dev server"
+	@echo "make fleet     - register every host in FLEET_HOSTS over ssh"
+	@echo "make down      - stop compose and remove rental containers"
+
+venv:
+	python3 -m venv .venv
+	$(PIP) -q install --upgrade pip
+	$(PIP) -q install -r api/requirements.txt -r agent/requirements.txt pytest
+	@echo "venv ready"
+
+test:
+	$(PY) -m pytest tests/ -q
+
+# Bring up the data plane and control plane. The agent is started by `make demo`
+# so it can be handed a freshly-minted host key.
+# Images are built with --network=host: this machine's default build network
+# has no DNS, which is common on hosts with a customised docker bridge.
+build:
+	docker build --network=host -t vastre/api:dev ./api
+	docker build --network=host -t vastre/web:dev ./web
+	docker build --network=host -t vastre/agent:dev ./agent
+
+up: build
+	$(COMPOSE) up -d db api web
+	@echo "waiting for the control plane..."
+	@for i in $$(seq 1 40); do \
+		curl -sf $(API)/healthz >/dev/null && break || sleep 1; \
+	done
+	@curl -sf $(API)/healthz && echo "" && echo "console: http://localhost:$${WEB_PORT:-5173}"
+
+demo:
+	@PYTHON=$(PY) $(PY) scripts/demo.py
+
+dev-api:
+	cd api && DATABASE_URL=postgresql+psycopg://vast:vast@localhost:55432/vast \
+		METER_INTERVAL=1.0 ALLOW_NO_GPU_PASSTHROUGH=1 \
+		../$(PY) -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+
+dev-agent:
+	VASTRE_SERVER=$(API) AGENT_STATE_DIR=$(PWD)/.demo/agent-local \
+		PORT_RANGE_START=41000 PORT_RANGE_END=41100 $(PY) agent/agent.py
+
+dev-web:
+	cd web && npm install --silent && API_URL=$(API) npm run dev
+
+# Register a fleet of remote hosts. Each must have python3 + requests and be
+# able to reach CONTROL_URL.
+FLEET_HOSTS ?= spark server
+CONTROL_URL ?= http://$(shell hostname -I | awk '{print $$1}'):8000
+fleet:
+	@test -f .demo/host.key || { echo "run 'make demo' first to mint a host key"; exit 1; }
+	@for h in $(FLEET_HOSTS); do \
+		echo "--- $$h ---"; \
+		scp -q agent/agent.py binyu@$$h:/tmp/vastre-agent.py || continue; \
+		ssh -o BatchMode=yes binyu@$$h "VASTRE_SERVER=$(CONTROL_URL) \
+			VASTRE_API_KEY=$$(cat .demo/host.key) AGENT_STATE_DIR=/tmp/vastre-state \
+			python3 /tmp/vastre-agent.py --once" || true; \
+	done
+
+shots:
+	$(PY) scripts/shoot.py http://localhost:5174 .demo/renter.key .demo/shots
+
+down:
+	-$(COMPOSE) down -v
+	-docker rm -f $$(docker ps -aq --filter label=vastre.instance) 2>/dev/null
+
+clean: down
+	rm -rf .venv .demo web/node_modules web/dist

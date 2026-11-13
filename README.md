@@ -1,0 +1,181 @@
+# vastre
+
+A working GPU rental marketplace: hosts list machines, renters rent them by the
+second, containers launch on real hardware, and money moves through a ledger
+that balances to zero.
+
+This is the vertical slice of Vast.ai — the full rental loop, end to end, with
+nothing stubbed on the critical path.
+
+```
+make venv          # python deps
+make up            # postgres + control plane + console, from clean
+make demo          # the eight steps of a rental, unattended
+make test          # 26 tests
+```
+
+`make demo` finishes by printing the ledger and exits non-zero if it does not
+balance.
+
+```
+      LEDGER
+      rows                                90
+      renter                     -0.00162975
+      host                       +0.00130376
+      platform                   +0.00032599
+      ------------------------------
+      SUM                        +0.00000000
+
+      effective take   20.00%
+
+      PASS — ledger balances to zero; renter debited and host credited to the cent.
+```
+
+## What runs
+
+| Component | Stack | What it does |
+|---|---|---|
+| `api/` | FastAPI, SQLAlchemy, Postgres | Control plane. ~26 endpoints, offer search, contracts, metering. |
+| `agent/` | Python, docker CLI | Host daemon. Probes hardware, heartbeats, launches containers. |
+| `web/` | React, Vite, React Context | Console. Search, instances, billing, host machines. |
+| `cli/` | Python | `vastre search-offers`, `create-instance`, `show-machines`, … |
+
+## The loop
+
+1. **Agent registers.** `POST /api/v0/daemon/identify/` with a host API key
+   returns a machine key. Only the machine key is used afterwards, so the host's
+   account credential never has to live on a rented box.
+2. **Agent reports hardware.** Real `nvidia-smi`, real CPU/RAM/disk, plus a probe
+   of whether Docker can actually pass a GPU through. Verification scores it.
+3. **Host prices it.** The machine becomes a listed offer.
+4. **Renter searches.** Offers are synthesised from spare capacity, ranked by
+   DLPerf per dollar.
+5. **Renter rents.** Contract terms are locked at rental time and never re-read.
+6. **Agent launches.** Container with pinned GPU indices, a disk quota, and every
+   requested port mapped to a random external port on the host's shared IP.
+7. **Meter bills.** Per-second compute + storage + bandwidth against prepaid
+   credit, with a hard stop at zero.
+8. **Destroy settles.** Final partial second is billed, capacity is released.
+
+The control plane never connects *into* a host. Hosts are behind NAT and are not
+trusted, so every interaction is initiated by the agent: each heartbeat carries
+local container state up and brings desired state back down, and the agent
+reconciles. That one constraint drives most of the design.
+
+## Design notes
+
+**Money is `Numeric(18,8)`, never float.** GPU-seconds cost fractions of a cent,
+and the ledger has to close exactly. Every charge writes three rows — renter
+debit, host credit, platform take — where the platform's share is the exact
+remainder rather than a second rounding, so the three always sum to zero.
+
+**Charges come from elapsed wall-clock, not tick count.** A slow or skipped
+metering tick bills the same total as a punctual one. There is a test for this.
+
+**Offers are not a table.** A machine with spare GPUs yields one synthetic offer
+per legal slice size, because one machine can carry several independent
+contracts at once. `min_gpu` sets the slicing granularity.
+
+**Postgres does the searching.** 54-dimension filtering over live offers does not
+need Elasticsearch at this scale; machine-level predicates run in SQL and
+slice-level ones run over the synthesised rows.
+
+**Isolation is plain unprivileged Docker.** No gVisor, no Kata. That is what the
+real product does; protecting renters *from hosts* is handled by market
+segmentation (a vetted tier), not by cryptography.
+
+## Verification
+
+A machine must clear real thresholds before it can be verified: CUDA ≥ 11.8,
+reliability > 0.90, > 3 direct ports, PCIe > 2.85 GB/s, ≥ 40 GB disk, ≥ 2 cores
+and 8 GB RAM per GPU — and, decisively, **working GPU passthrough**.
+
+That last one is the check that matters and the one that is easy to get wrong.
+`nvidia-smi` working does **not** mean `docker run --gpus` works: the NVIDIA
+Container Toolkit is a separate install. Renting out a GPU you cannot place
+inside a container sells something that does not exist, so the agent probes the
+path it will actually rent and the control plane refuses to verify without it.
+
+`DLPerf` here is a placeholder shaped like the real one — a scalar anchored on
+published reference points (V100 ≈ 21, 2080 Ti ≈ 14, 1080 Ti ≈ 10) and derated
+for PCIe and CPU-per-GPU bottlenecks. The real thing is a model fitted to years
+of observed job outcomes and cannot be copied, only re-earned.
+
+## Verified against real hardware
+
+Registered and scored across three machines of three different GPU generations:
+
+| Host | GPU | Driver | CUDA | DLPerf | Verified |
+|---|---|---|---|---|---|
+| workstation | Quadro P5000 16 GB (Pascal) | 570.211.01 | 12.8 | 5.0 | yes |
+| spark-3b62 | GB10 Blackwell (unified 122 GB) | 580.126.09 | 13.0 | 24.0 | yes |
+| binyu-Super-Server | RTX 3090 24 GB (Ampere) | 580.126.09 | 13.0 | 17.0 | no — disk 6.4 GB < 40 GB |
+
+Two findings came straight out of that heterogeneity:
+
+- **GB10 reports `[N/A]` for `memory.total`.** Unified-memory parts expose no
+  discrete VRAM, so every numeric field out of `nvidia-smi` has to tolerate it;
+  the agent falls back to host RAM.
+- **None of the three could pass a GPU into a container.** All had healthy
+  drivers; none had the container toolkit. See `ALLOW_NO_GPU_PASSTHROUGH` below.
+
+Register a remote fleet with `make fleet FLEET_HOSTS="spark server"`.
+
+## What is faked, precisely
+
+- **GPU passthrough is bypassed in demos.** `ALLOW_NO_GPU_PASSTHROUGH=1` lets a
+  machine list without a working NVIDIA container runtime, and the agent omits
+  `--gpus`, so rentals run CPU-only. Containers, ports, quotas, metering and
+  settlement are all real; only the GPU handoff is skipped. **Never set this in a
+  real deployment** — it lets a machine advertise GPUs it cannot deliver.
+- **Hardware probing falls back to a simulated profile** when no NVIDIA GPU is
+  present (`--simulate rtx4090|rtx3090|h100`), so the stack runs on a laptop or
+  in CI. Everything above `nvidia-smi` is the real code path.
+- **Disk quotas degrade.** Per-container limits use `--storage-opt size=`, which
+  needs XFS with project quotas. On overlay2 without pquota Docker rejects it and
+  the agent retries without the quota rather than failing the rental. Production
+  would refuse to list such a host instead.
+- **Payments are Stripe test-mode shaped, not integrated.** Top-ups credit the
+  ledger directly; there is no PaymentIntent confirmation and no payout rail.
+- **Bandwidth metering reads `docker stats`,** which is coarse and container-
+  scoped rather than billed at the network edge.
+- **`/api/v0/users/` is open signup** with no auth, for demo convenience.
+
+## Not built
+
+Interruptible bidding and preemption, reserved pre-pay, volumes and cloud sync,
+serverless autoscaling, VMs, clusters and overlay networks, teams and RBAC, 2FA,
+real payouts, SOC 2. These are roughly half the effort of the full product and
+were deliberately cut to reach a working loop.
+
+## Known rough edges
+
+- Rounding at 8 dp means the effective take rate wobbles a few hundredths of a
+  percent around 20% on very small charges, because the platform absorbs the
+  remainder each tick. Production would carry fractional remainders forward or
+  meter on a coarser interval.
+- The metering sweep loads every live instance each tick. Fine for hundreds,
+  not for hundreds of thousands.
+- Agent state lives in one JSON file; there is no crash-consistency story.
+- `docker compose` v2 is required. Legacy `docker-compose` v1.29 cannot run this
+  (it reads `ContainerConfig`, removed from image inspect in Docker 25+). The
+  Makefile auto-detects whichever binary is present.
+
+## Layout
+
+```
+api/app/       models, search, billing, verification, routes/
+agent/         agent.py — the host daemon
+cli/vastre.py  command line client
+web/src/       console: pages/, lib/
+scripts/       demo.py (the 8 steps), shoot.py (screenshots)
+tests/         billing math, filter grammar, integration
+```
+
+## Ports
+
+`API_PORT` (8000), `WEB_PORT` (5173), `DB_PORT` (55432) are all overridable:
+
+```
+WEB_PORT=5190 make up
+```
