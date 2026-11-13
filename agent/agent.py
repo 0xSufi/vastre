@@ -36,6 +36,11 @@ PORT_RANGE_END = int(os.environ.get("PORT_RANGE_END", "40200"))
 
 MAX_PORTS_PER_INSTANCE = 64
 
+# Backoff bounds for the heartbeat loop. Auth failures are terminal after a few
+# tries; network failures back off but retry forever.
+MAX_BACKOFF = float(os.environ.get("MAX_BACKOFF", "300"))
+MAX_AUTH_FAILURES = int(os.environ.get("MAX_AUTH_FAILURES", "5"))
+
 
 def log(msg):
     print(f"[agent] {msg}", flush=True)
@@ -559,15 +564,44 @@ class Agent:
         self.register()
         self.report_hardware()
         log(f"entering heartbeat loop every {HEARTBEAT_INTERVAL}s")
+        backoff = HEARTBEAT_INTERVAL
+        auth_failures = 0
         while True:
             try:
                 res = self._post("/api/v0/daemon/heartbeat/", {"instances": self._pending})
                 self._pending = self.reconcile(res.get("desired", []))
+                backoff = HEARTBEAT_INTERVAL
+                auth_failures = 0
+            except requests.HTTPError as e:
+                status = getattr(e.response, "status_code", None)
+                if status in (401, 403):
+                    # The machine key is invalid or has been revoked. Retrying
+                    # at full rate achieves nothing and, across a fleet of
+                    # deverified hosts, amounts to a self-inflicted DDoS on the
+                    # control plane. Back off hard, then give up.
+                    auth_failures += 1
+                    if auth_failures >= MAX_AUTH_FAILURES:
+                        log(
+                            f"machine key rejected {auth_failures} times; "
+                            "this machine is no longer registered. Re-run the "
+                            "installer to re-register. Exiting."
+                        )
+                        return
+                    backoff = min(backoff * 2, MAX_BACKOFF)
+                    log(f"auth rejected ({status}); retrying in {backoff:.0f}s")
+                else:
+                    backoff = min(max(backoff * 2, HEARTBEAT_INTERVAL), MAX_BACKOFF)
+                    log(f"control plane error {status}; retrying in {backoff:.0f}s")
             except requests.RequestException as e:
-                log(f"control plane unreachable: {e}")
+                # Transient network trouble: back off, but never give up. A host
+                # that loses its uplink for an hour should rejoin on its own.
+                backoff = min(max(backoff * 2, HEARTBEAT_INTERVAL), MAX_BACKOFF)
+                log(f"control plane unreachable ({e.__class__.__name__}); "
+                    f"retrying in {backoff:.0f}s")
             except Exception as e:
                 log(f"loop error: {e}")
-            time.sleep(HEARTBEAT_INTERVAL)
+                backoff = HEARTBEAT_INTERVAL
+            time.sleep(backoff)
 
     _pending: list = []
 

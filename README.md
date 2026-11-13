@@ -157,6 +157,8 @@ were deliberately cut to reach a working loop.
 - The metering sweep loads every live instance each tick. Fine for hundreds,
   not for hundreds of thousands.
 - Agent state lives in one JSON file; there is no crash-consistency story.
+- Agents are started by hand. There is no service manager, so an agent dies with
+  the shell that launched it and a machine silently goes offline.
 - `docker compose` v2 is required. Legacy `docker-compose` v1.29 cannot run this
   (it reads `ContainerConfig`, removed from image inspect in Docker 25+). The
   Makefile auto-detects whichever binary is present.
