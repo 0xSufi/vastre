@@ -101,7 +101,10 @@ def main():
 
     # ---------------------------------------------------------------- 1 --
     step("Host agent registers, self-tests and reports hardware")
-    agent_state = os.path.abspath(".demo/agent-demo")
+    # State is scoped to this run. A machine key is bound to the host account
+    # that claimed it, so reusing a previous run's state against this run's
+    # fresh host account is correctly rejected with a 403.
+    agent_state = os.path.abspath(f".demo/agent-{run_id}")
     env = {
         **os.environ,
         "VASTRE_SERVER": API,
