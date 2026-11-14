@@ -235,6 +235,12 @@ class Instance(Base):
     # Public keys copied in at rental/attach time. The agent writes these to
     # authorized_keys inside the container.
     ssh_keys = Column(JSON, default=list)
+    # Log capture is request/response through the heartbeat: the renter asks,
+    # the agent attaches the tail on its next tick. There is no inbound path to
+    # a host to stream from.
+    logs_requested_at = Column(DateTime(timezone=True))
+    logs_text = Column(Text)
+    logs_at = Column(DateTime(timezone=True))
     volume_id = Column(Integer, ForeignKey("volumes.id"))
     volume_mount = Column(String(255))
 

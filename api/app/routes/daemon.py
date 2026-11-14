@@ -128,6 +128,7 @@ class InstanceReport(BaseModel):
     status_msg: str | None = None
     bytes_up: int = 0
     bytes_down: int = 0
+    logs: str | None = None
 
 
 class HeartbeatIn(BaseModel):
@@ -167,6 +168,10 @@ def heartbeat(
             inst.bytes_up = r.bytes_up
         if r.bytes_down:
             inst.bytes_down = r.bytes_down
+        if r.logs is not None:
+            inst.logs_text = r.logs[-40000:]
+            inst.logs_at = _now()
+            inst.logs_requested_at = None  # request satisfied
         if r.actual_status == "running" and inst.started_at is None:
             inst.started_at = _now()
             inst.last_billed_at = _now()
@@ -200,6 +205,7 @@ def heartbeat(
                 "onstart": inst.onstart,
                 "label": inst.label,
                 "ssh_keys": inst.ssh_keys or [],
+                "want_logs": inst.logs_requested_at is not None,
                 "volume_id": inst.volume_id,
                 "volume_mount": inst.volume_mount,
                 "launch_mode": (inst.env or {}).get("VASTRE_LAUNCH_MODE", "entrypoint"),

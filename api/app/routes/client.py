@@ -275,8 +275,11 @@ class CreateInstanceIn(BaseModel):
     label: str | None = None
     volume_id: int | None = None
     volume_mount: str = "/workspace"
-    ssh: bool = True
-    jupyter: bool = False
+    # None means "follow the template's launch mode". Defaulting this to True
+    # opened port 22 on entrypoint templates that have no sshd, so the console
+    # advertised an ssh command pointing at nothing listening.
+    ssh: bool | None = None
+    jupyter: bool | None = None
     # Bid price per GPU-hour. Set it to rent interruptibly: cheaper, but the
     # instance stops when outbid or when an on-demand renter wants the GPUs.
     bid_price: float | None = None
@@ -370,9 +373,13 @@ def create_instance(
     # Ports: template ports, plus explicit ones, plus 22 when SSH is requested.
     ports = list(template.ports or []) if template else []
     ports += list(body.ports or [])
-    if body.ssh or (template.use_ssh if template else False):
+    wants_ssh = body.ssh if body.ssh is not None else (template.use_ssh if template else True)
+    wants_jup = (
+        body.jupyter if body.jupyter is not None else (template.use_jupyter if template else False)
+    )
+    if wants_ssh:
         ports.append("22/tcp")
-    if body.jupyter or (template.use_jupyter if template else False):
+    if wants_jup:
         ports.append("8080/tcp")
     ports = sorted({p if "/" in p else f"{p}/tcp" for p in ports})
     if len(ports) > MAX_PORTS_PER_INSTANCE:
@@ -716,7 +723,10 @@ def connect_info(
     ssh_port = inst.ssh_port
     ssh_command = None
     ssh_with_tunnel = None
-    if ssh_port:
+    mode = (inst.env or {}).get("VASTRE_LAUNCH_MODE", "entrypoint")
+    # Entrypoint containers run the image untouched: no sshd is installed, so
+    # showing an ssh command would be advertising something that cannot work.
+    if ssh_port and mode in ("ssh", "jupyter"):
         ssh_command = f"ssh -p {ssh_port} root@{host}"
         # Pre-bake a tunnel for the first web app so it works on connect, the
         # way Vast.ai's "Proxy SSH Connect" string does.
@@ -759,6 +769,49 @@ def connect_info(
                 else None
             )
         ),
+    }
+
+
+@router.put("/instances/{instance_id}/logs/")
+def request_logs(
+    instance_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)
+):
+    """Ask the host for this instance's recent output."""
+    inst = _owned(db, instance_id, user)
+    if inst.destroyed_at is not None:
+        raise HTTPException(409, "instance is destroyed")
+    inst.logs_requested_at = _now()
+    db.commit()
+    return {"success": True, "requested": True}
+
+
+@router.get("/instances/{instance_id}/logs/")
+def show_logs(
+    instance_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)
+):
+    """Return the last captured output, and queue a refresh if it is stale.
+
+    Logs arrive on the agent's next heartbeat rather than streaming, because the
+    control plane has no inbound path to a host. The first call therefore
+    usually returns nothing and the second returns the tail.
+    """
+    inst = _owned(db, instance_id, user)
+    age = None
+    if inst.logs_at:
+        at = inst.logs_at
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=dt.timezone.utc)
+        age = (_now() - at).total_seconds()
+    if inst.destroyed_at is None and (age is None or age > 10):
+        inst.logs_requested_at = _now()
+        db.commit()
+    return {
+        "success": True,
+        "instance_id": inst.id,
+        "logs": inst.logs_text or "",
+        "captured_at": inst.logs_at.isoformat() if inst.logs_at else None,
+        "age_seconds": age,
+        "pending": inst.logs_requested_at is not None,
     }
 
 

@@ -235,3 +235,10 @@ label { display: block; font-size: 11px; color: var(--ink-3); margin-bottom: 4px
 a.btn { display: inline-block; text-decoration: none; text-align: center; }
 a.btn:hover { text-decoration: none; }
 .warn-note { background: rgba(224,179,65,.10); border-color: rgba(224,179,65,.4); color: #ffdb8a; }
+
+.logbox {
+  background: var(--bg); border: 1px solid var(--line); border-radius: 7px;
+  padding: 12px; font-family: var(--mono); font-size: 12px; line-height: 1.5;
+  max-height: 340px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+  margin: 0; color: var(--ink-2);
+}

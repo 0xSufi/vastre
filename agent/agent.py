@@ -404,6 +404,17 @@ class Docker:
     def remove(self, name):
         self._run(["rm", "-f", name])
 
+    def logs(self, name, tail=200):
+        """Container stdout/stderr, plus our bootstrap log if there is one."""
+        if not self.enabled:
+            return ""
+        r = self._run(["logs", "--tail", str(tail), name])
+        out = (r.stdout or "") + (r.stderr or "")
+        boot = self._run(["exec", name, "sh", "-c", "tail -n 60 /vastre-init.log 2>/dev/null"])
+        if boot.returncode == 0 and boot.stdout.strip():
+            out += "\n--- vastre bootstrap ---\n" + boot.stdout
+        return out[-40000:]
+
     def net_bytes(self, name):
         """Cumulative network counters for billing bandwidth."""
         if not self.enabled:
@@ -612,17 +623,21 @@ class Agent:
                         for k, v in self.ports_used.items()
                         if k.startswith(f"{iid}:")
                     }
-                    reports.append(
-                        {
-                            "id": iid,
-                            "actual_status": "running" if self.docker.enabled else "running",
-                            "container_id": cid,
-                            "port_map": port_map,
-                            "ssh_port": port_map.get("22/tcp"),
-                            "bytes_up": up,
-                            "bytes_down": down,
-                        }
-                    )
+                    report = {
+                        "id": iid,
+                        "actual_status": "running",
+                        "container_id": cid,
+                        "port_map": port_map,
+                        "ssh_port": port_map.get("22/tcp"),
+                        "bytes_up": up,
+                        "bytes_down": down,
+                    }
+                    # Logs are pulled only when asked for: shipping them every
+                    # tick would be a lot of traffic for something nobody is
+                    # usually watching.
+                    if spec.get("want_logs"):
+                        report["logs"] = self.docker.logs(name)
+                    reports.append(report)
 
                 elif want == "stopped":
                     if cid is not None and state == "running":

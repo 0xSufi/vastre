@@ -107,3 +107,26 @@ def test_install_covers_the_package_managers_our_templates_use():
     script = render_init("ssh", None, wants_portal=False)
     for pm in ("apt-get", "apk", "dnf", "yum"):
         assert pm in script
+
+
+# ------------------------------------------------------- advertising truth --
+def test_entrypoint_templates_must_not_claim_ssh():
+    """The console must never show a command the backend cannot honour.
+
+    Entrypoint mode runs the image untouched, so no sshd exists. An earlier
+    version defaulted `ssh=True` on the create call, which opened port 22 and
+    made the Connect panel print an ssh command pointing at nothing listening.
+    """
+    from app.models import Template
+
+    t = Template(name="x", image="python:3.11-alpine", launch_mode="entrypoint")
+    assert t.use_ssh is False
+    assert t.use_jupyter is False
+
+
+def test_ssh_and_jupyter_modes_do_claim_ssh():
+    from app.models import Template
+
+    assert Template(name="a", image="i", launch_mode="ssh").use_ssh is True
+    jup = Template(name="b", image="i", launch_mode="jupyter")
+    assert jup.use_ssh is True and jup.use_jupyter is True
