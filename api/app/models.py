@@ -52,6 +52,39 @@ class User(Base):
     instances = relationship("Instance", back_populates="renter")
 
 
+class SSHKey(Base):
+    """An account-level public key.
+
+    Only public keys ever reach the platform. Instances copy the key text at
+    attach time rather than referencing this row, so revoking a key here does
+    not silently change who can log into a container already running.
+    """
+
+    __tablename__ = "ssh_keys"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    name = Column(String(128))
+    public_key = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+
+    @property
+    def fingerprint(self) -> str:
+        """OpenSSH-style SHA256 fingerprint of the key blob."""
+        import base64
+        import hashlib
+
+        parts = (self.public_key or "").split()
+        if len(parts) < 2:
+            return ""
+        try:
+            blob = base64.b64decode(parts[1])
+        except Exception:
+            return ""
+        digest = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+        return f"SHA256:{digest}"
+
+
 class Machine(Base):
     """A physical host offered by a provider.
 
@@ -196,6 +229,9 @@ class Instance(Base):
     ssh_host = Column(String(64))
     ssh_port = Column(Integer)
     container_id = Column(String(80))
+    # Public keys copied in at rental/attach time. The agent writes these to
+    # authorized_keys inside the container.
+    ssh_keys = Column(JSON, default=list)
 
     intended_status = Column(String(16), nullable=False, default="running")
     actual_status = Column(String(16))

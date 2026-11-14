@@ -11,7 +11,7 @@ nothing stubbed on the critical path.
 make venv          # python deps
 make up            # postgres + control plane + console, from clean
 make demo          # the eight steps of a rental, unattended
-make test          # 26 tests
+make test          # 42 tests
 make gpu-check     # rent a GPU offer, prove the container sees that GPU
 ```
 
@@ -89,6 +89,38 @@ slice-level ones run over the synthesised rows.
 **Isolation is plain unprivileged Docker.** No gVisor, no Kata. That is what the
 real product does; protecting renters *from hosts* is handled by market
 segmentation (a vetted tier), not by cryptography.
+
+## Getting in
+
+Templates declare a **launch mode**, and the agent provisions the container to
+match. It does this without rebuilding the image: a bootstrap is written on the
+host and bind-mounted read-only at `/vastre`, then runs as the container's PID 1.
+
+| Mode | What the agent sets up |
+|---|---|
+| `ssh` | installs and starts sshd, writes your public keys to authorized_keys |
+| `jupyter` | the same, plus JupyterLab on 8080 and an Instance Portal on 1111 |
+| `entrypoint` | nothing — the image runs exactly as published |
+
+Package-manager detection covers apt, apk, dnf and yum, so stock `ubuntu`,
+`python`, `nvidia/cuda` and `pytorch` images all work unmodified. The bootstrap
+is deliberately non-fatal: a failed sshd install logs to `/vastre-init.log` and
+the workload still starts, because the renter is already paying for the GPU.
+
+Key auth only. `PasswordAuthentication no` is written even if the image ships a
+root password.
+
+Verified end to end against the RTX 3090:
+
+```
+$ ssh -p 43083 root@192.168.1.252 'hostname; nvidia-smi -L'
+06c7f085350e
+GPU 0: NVIDIA GeForce RTX 3090 (UUID: GPU-6dd5e0e9-...)
+```
+
+`GET /instances/{id}/connect/` returns the command to paste and the URLs to
+click. App names come from the template's `PORTAL_CONFIG`, never from guessing
+at port numbers.
 
 ## Verification
 
@@ -169,10 +201,6 @@ Register a remote fleet with `make fleet FLEET_HOSTS="spark server"`.
 - **Bandwidth metering reads `docker stats`,** which is coarse and container-
   scoped rather than billed at the network edge.
 - **`/api/v0/users/` is open signup** with no auth, for demo convenience.
-- **SSH is advertised but not provisioned.** `connect/` emits the right command
-  for templates in ssh/jupyter mode, but no sshd is installed into the container
-  and no public key is injected, so it will not authenticate yet. Browser apps
-  over mapped ports do work. See `docs/vast-ux-notes.md`.
 
 ## Not built
 

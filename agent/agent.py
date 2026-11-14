@@ -26,7 +26,11 @@ from pathlib import Path
 
 import requests
 
+from bootstrap import PORTAL_PY, render_init
+
 STATE_DIR = Path(os.environ.get("AGENT_STATE_DIR", "/var/lib/vastre"))
+# Per-instance bootstrap files, bind-mounted read-only into each container.
+INSTANCE_DIR = STATE_DIR / "instances"
 HEARTBEAT_INTERVAL = float(os.environ.get("HEARTBEAT_INTERVAL", "3"))
 
 # Ports handed out to containers. Real hosts expose a bounded range and the
@@ -311,8 +315,13 @@ class Docker:
             out[row.get("Names", "")] = (row.get("ID", ""), (row.get("State") or "").lower())
         return out
 
-    def create(self, name, spec, gpu_idxs, port_map, quota_gb):
+    def create(self, name, spec, gpu_idxs, port_map, quota_gb, boot_dir=None):
         args = ["run", "-d", "--name", name, "--label", "vastre.instance"]
+
+        # Bootstrap directory: authorized_keys, the init script, and the portal.
+        # Read-only so a tenant cannot rewrite what runs as their PID 1.
+        if boot_dir:
+            args += ["-v", f"{boot_dir}:/vastre:ro"]
 
         # GPU pinning: the container sees only the indices allocated to it.
         if gpu_idxs and self.gpu_passthrough:
@@ -336,10 +345,14 @@ class Docker:
             port, _, proto = internal.partition("/")
             args += ["-e", f"VAST_{(proto or 'tcp').upper()}_PORT_{port}={external}"]
 
-        onstart = spec.get("onstart")
         args.append(spec["image"])
-        if onstart:
-            args += ["sh", "-c", onstart]
+        mode = spec.get("launch_mode") or "entrypoint"
+        if boot_dir and mode in ("ssh", "jupyter"):
+            # Our bootstrap becomes PID 1 so sshd/jupyter come up before the
+            # workload. Entrypoint mode is left completely untouched.
+            args += ["sh", "/vastre/init.sh"]
+        elif spec.get("onstart"):
+            args += ["sh", "-c", spec["onstart"]]
 
         r = self._run(args)
         if r.returncode != 0:
@@ -347,7 +360,7 @@ class Docker:
             # to be unsupported on a given host's storage driver.
             if quota_gb and "storage-opt" in (r.stderr or ""):
                 log("storage quota unsupported on this driver; retrying without it")
-                return self.create(name, spec, gpu_idxs, port_map, quota_gb=None)
+                return self.create(name, spec, gpu_idxs, port_map, None, boot_dir)
             return None, (r.stderr or "").strip()[:500]
         return r.stdout.strip()[:64], None
 
@@ -459,6 +472,46 @@ class Agent:
             log(f"  not verified: {reason}")
         return res
 
+    # -- bootstrap --
+    def _write_bootstrap(self, spec):
+        """Materialise /vastre for one instance. Returns the host path."""
+        mode = spec.get("launch_mode") or "entrypoint"
+        keys = spec.get("ssh_keys") or []
+        wants_portal = "1111/tcp" in (spec.get("ports") or [])
+        if mode == "entrypoint" and not wants_portal:
+            return None  # nothing to inject; run the image exactly as published
+
+        d = INSTANCE_DIR / str(spec["id"])
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "authorized_keys").write_text("\n".join(keys) + ("\n" if keys else ""))
+        (d / "authorized_keys").chmod(0o644)
+        (d / "portal.py").write_text(PORTAL_PY)
+        (d / "init.sh").write_text(
+            render_init(mode, spec.get("onstart"), wants_portal)
+        )
+        (d / "init.sh").chmod(0o755)
+        return str(d.resolve())
+
+    def _sync_keys(self, name, spec):
+        """Push key changes into an already-running container.
+
+        Attaching a key should not require destroying the rental, so the file is
+        rewritten on the host and copied in on the next tick.
+        """
+        keys = spec.get("ssh_keys") or []
+        d = INSTANCE_DIR / str(spec["id"])
+        f = d / "authorized_keys"
+        want = "\n".join(keys) + ("\n" if keys else "")
+        if not d.exists() or (f.exists() and f.read_text() == want):
+            return
+        f.write_text(want)
+        if self.docker.enabled:
+            self.docker._run(
+                ["exec", name, "sh", "-c",
+                 "mkdir -p /root/.ssh && cp /vastre/authorized_keys /root/.ssh/authorized_keys "
+                 "&& chmod 600 /root/.ssh/authorized_keys"]
+            )
+
     # -- ports --
     def _alloc_ports(self, instance_id, wanted):
         """Map each requested internal port to a free external port.
@@ -506,8 +559,10 @@ class Agent:
                                 "ssh_port": port_map.get("22/tcp"),
                             }
                         )
+                        boot_dir = self._write_bootstrap(spec)
                         cid, err = self.docker.create(
-                            name, spec, spec.get("gpu_idxs"), port_map, spec.get("disk_gb")
+                            name, spec, spec.get("gpu_idxs"), port_map,
+                            spec.get("disk_gb"), boot_dir,
                         )
                         if cid is None:
                             reports[-1].update(
@@ -519,6 +574,7 @@ class Agent:
 
                     if state != "running":
                         self.docker.start(name)
+                    self._sync_keys(name, spec)
                     up, down = self.docker.net_bytes(name)
                     port_map = {
                         k.split(":", 1)[1]: v

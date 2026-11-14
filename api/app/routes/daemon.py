@@ -195,6 +195,8 @@ def heartbeat(
                 "ports": inst.ports or [],
                 "onstart": inst.onstart,
                 "label": inst.label,
+                "ssh_keys": inst.ssh_keys or [],
+                "launch_mode": (inst.env or {}).get("VASTRE_LAUNCH_MODE", "entrypoint"),
             }
         )
     return {"success": True, "desired": desired, "machine_id": machine.id}

@@ -28,11 +28,12 @@ export default function ConnectPanel({ instanceId }) {
   if (error) return <div className="err">{error}</div>;
   if (!data) return <div className="empty">Loading connection details…</div>;
 
-  const { ready, note, ssh_command, ssh_command_with_tunnel, apps, launch_mode } = data;
+  const { ready, note, warming_up, ssh_command, ssh_command_with_tunnel, apps, launch_mode } =
+    data;
 
   return (
     <>
-      {!ready && <div className="err warn-note">{note}</div>}
+      {note && <div className="err warn-note">{note}</div>}
 
       {ssh_command && (
         <div className="card">
@@ -61,7 +62,9 @@ export default function ConnectPanel({ instanceId }) {
 
       {apps.length > 0 && (
         <div className="card">
-          <div className="connect-label">Open in the browser</div>
+          <div className="connect-label">
+            Open in the browser{warming_up ? " — still starting up" : ""}
+          </div>
           <div className="applist">
             {apps.map((a) => (
               <div className="approw" key={a.internal_port}>

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from .. import billing, search
 from ..auth import current_user
 from ..db import get_db
-from ..models import Instance, Ledger, Machine, Template, User
+from ..models import Instance, Ledger, Machine, SSHKey, Template, User
 
 router = APIRouter(prefix="/api/v0", tags=["client"])
 
@@ -52,6 +52,76 @@ def add_credit(
     )
     db.commit()
     return {"success": True, "added": float(amount), "credit": _f(user.credit)}
+
+
+# ---------------------------------------------------------------- ssh keys --
+class SSHKeyIn(BaseModel):
+    public_key: str
+    name: str | None = None
+
+
+def _valid_public_key(text: str) -> bool:
+    parts = (text or "").strip().split()
+    return (
+        len(parts) >= 2
+        and parts[0].startswith(("ssh-", "ecdsa-", "sk-"))
+        and len(parts[1]) > 20
+    )
+
+
+def ssh_key_json(k: SSHKey) -> dict:
+    return {
+        "id": k.id,
+        "name": k.name,
+        "public_key": k.public_key,
+        "fingerprint": k.fingerprint,
+        "created_at": k.created_at.isoformat() if k.created_at else None,
+    }
+
+
+@router.get("/ssh/")
+def list_ssh_keys(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    rows = db.query(SSHKey).filter(SSHKey.user_id == user.id).order_by(SSHKey.id).all()
+    return {"success": True, "ssh_keys": [ssh_key_json(k) for k in rows]}
+
+
+@router.post("/ssh/")
+def add_ssh_key(
+    body: SSHKeyIn, user: User = Depends(current_user), db: Session = Depends(get_db)
+):
+    text = (body.public_key or "").strip()
+    if not _valid_public_key(text):
+        raise HTTPException(
+            400,
+            "that does not look like an OpenSSH public key; paste the contents "
+            "of a .pub file (starts with ssh-ed25519 or ssh-rsa)",
+        )
+    if "PRIVATE KEY" in text:
+        raise HTTPException(400, "that is a PRIVATE key - never share it. Paste the .pub file.")
+    existing = (
+        db.query(SSHKey)
+        .filter(SSHKey.user_id == user.id, SSHKey.public_key == text)
+        .one_or_none()
+    )
+    if existing:
+        return {"success": True, "ssh_key": ssh_key_json(existing)}
+    key = SSHKey(user_id=user.id, name=body.name, public_key=text)
+    db.add(key)
+    db.commit()
+    db.refresh(key)
+    return {"success": True, "ssh_key": ssh_key_json(key)}
+
+
+@router.delete("/ssh/{key_id}/")
+def delete_ssh_key(
+    key_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)
+):
+    key = db.get(SSHKey, key_id)
+    if key is None or key.user_id != user.id:
+        raise HTTPException(404, "no such key")
+    db.delete(key)
+    db.commit()
+    return {"success": True, "deleted": key_id}
 
 
 # ------------------------------------------------------------------- offers --
@@ -215,6 +285,17 @@ def create_instance(
 
     disk_gb = float(body.disk_gb or (template.recommended_disk_gb if template else 10.0))
 
+    # Snapshot the renter's public keys onto the contract. Copying rather than
+    # referencing means revoking a key later cannot silently change who can log
+    # into a container that is already running.
+    wants_ssh = "22/tcp" in ports
+    key_texts = []
+    if wants_ssh:
+        key_texts = [
+            k.public_key
+            for k in db.query(SSHKey).filter(SSHKey.user_id == user.id).all()
+        ]
+
     inst = Instance(
         renter_id=user.id,
         machine_id=machine.id,
@@ -226,6 +307,7 @@ def create_instance(
         env=env,
         ports=ports,
         label=body.label,
+        ssh_keys=key_texts,
         intended_status="running",
         actual_status=None,
         # Terms are locked here and never re-read from the machine afterwards.
@@ -306,6 +388,44 @@ def destroy_instance(
 
 
 # ------------------------------------------------------------------ billing --
+class AttachKeyIn(BaseModel):
+    public_key: str
+
+
+@router.post("/instances/{instance_id}/ssh/")
+def attach_ssh_key(
+    instance_id: int,
+    body: AttachKeyIn,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Attach a key to a running instance. The agent applies it on next tick."""
+    inst = _owned(db, instance_id, user)
+    text = (body.public_key or "").strip()
+    if not _valid_public_key(text):
+        raise HTTPException(400, "that does not look like an OpenSSH public key")
+    keys = list(inst.ssh_keys or [])
+    if text not in keys:
+        keys.append(text)
+        inst.ssh_keys = keys
+        db.commit()
+    return {"success": True, "ssh_keys": inst.ssh_keys}
+
+
+@router.delete("/instances/{instance_id}/ssh/")
+def detach_ssh_key(
+    instance_id: int,
+    body: AttachKeyIn,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    inst = _owned(db, instance_id, user)
+    keys = [k for k in (inst.ssh_keys or []) if k.strip() != (body.public_key or "").strip()]
+    inst.ssh_keys = keys
+    db.commit()
+    return {"success": True, "ssh_keys": keys}
+
+
 @router.get("/instances/{instance_id}/connect/")
 def connect_info(
     instance_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)
@@ -321,24 +441,31 @@ def connect_info(
     port_map = inst.port_map or {}
     host = inst.ssh_host or machine.public_ipaddr
 
+    # The template declares what it runs via PORTAL_CONFIG, in the same
+    # pipe-separated `host:port:external:path:Name` form Vast.ai uses. Naming an
+    # app after its port number is a guess, and a wrong one the moment a
+    # template puts something other than Jupyter on 8080.
+    declared = {}
+    for entry in str((inst.env or {}).get("PORTAL_CONFIG", "")).split("|"):
+        bits = entry.strip().split(":")
+        if len(bits) >= 5 and bits[1].isdigit():
+            declared[bits[1]] = {"path": bits[3] or "/", "name": ":".join(bits[4:]).strip()}
+
     apps = []
-    for internal, external in sorted(port_map.items()):
+    for internal, external in sorted(port_map.items(), key=lambda kv: int(kv[0].split("/")[0])):
         port = internal.split("/")[0]
         if port == "22":
             continue
-        label = {
-            "8080": "Jupyter",
-            "6006": "TensorBoard",
-            "1111": "Instance Portal",
-            "8000": "vLLM (OpenAI API)",
-            "11434": "Ollama API",
-        }.get(port, f"Port {port}")
+        spec = declared.get(port)
+        name = spec["name"] if spec else f"Port {port}"
+        path = spec["path"] if spec else "/"
         apps.append(
             {
-                "name": label,
+                "name": name,
+                "declared": bool(spec),
                 "internal_port": internal,
                 "external_port": external,
-                "url": f"http://{host}:{external}",
+                "url": f"http://{host}:{external}{path}",
             }
         )
 
@@ -355,6 +482,17 @@ def connect_info(
             ssh_with_tunnel = f"{ssh_command} -L {wp}:localhost:{wp}"
 
     ready = inst.actual_status == "running"
+    # "running" means the container started, not that the apps inside are
+    # serving. A jupyter template installs JupyterLab on first boot and can take
+    # a minute, during which these URLs will refuse the connection.
+    import datetime as _dt
+
+    warming = False
+    if ready and inst.started_at:
+        started = inst.started_at
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=_dt.timezone.utc)
+        warming = (_now() - started).total_seconds() < 120 and bool(apps)
     return {
         "success": True,
         "instance_id": inst.id,
@@ -366,10 +504,16 @@ def connect_info(
         "ssh_command": ssh_command,
         "ssh_command_with_tunnel": ssh_with_tunnel,
         "apps": apps,
+        "warming_up": warming,
         "note": (
-            None
-            if ready
-            else "The instance is not running yet; ports appear once the agent starts it."
+            "The instance is not running yet; ports appear once the agent starts it."
+            if not ready
+            else (
+                "Container is up. Applications may still be installing — give "
+                "them a minute before the links respond."
+                if warming
+                else None
+            )
         ),
     }
 

@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { api, getKey, setKey } from "../lib/api.js";
-import { useAccount } from "../lib/account.jsx";
+import { useAccount, usePoll } from "../lib/account.jsx";
 
 export default function KeyPage() {
   const [value, setValue] = useState(getKey());
@@ -10,6 +10,28 @@ export default function KeyPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const { me, error: accountError, refresh } = useAccount();
+  const [pubkey, setPubkey] = useState("");
+  const [keyName, setKeyName] = useState("");
+  const [keyErr, setKeyErr] = useState(null);
+  const { data: keyData, reload: reloadKeys } = usePoll(
+    () => (getKey() ? api.sshKeys() : Promise.resolve({ ssh_keys: [] })),
+    0,
+    [getKey()]
+  );
+  const sshKeys = keyData?.ssh_keys || [];
+
+  async function addKey(e) {
+    e.preventDefault();
+    setKeyErr(null);
+    try {
+      await api.addSshKey(pubkey.trim(), keyName.trim() || null);
+      setPubkey("");
+      setKeyName("");
+      reloadKeys();
+    } catch (err) {
+      setKeyErr(err.message);
+    }
+  }
 
   function save(key) {
     const k = (key ?? value).trim();
@@ -128,6 +150,74 @@ export default function KeyPage() {
         </>
       )}
       {getKey() && !me && accountError && <div className="err">{accountError}</div>}
+
+      {me && (
+        <>
+          <h2>SSH keys</h2>
+          <p className="sub" style={{ margin: "0 0 12px" }}>
+            Added to every instance you rent with an SSH or Jupyter template.
+            Paste a <strong>public</strong> key — the contents of a{" "}
+            <code>.pub</code> file. Never paste a private key.
+          </p>
+          {keyErr && <div className="err">{keyErr}</div>}
+          <div className="card">
+            <form onSubmit={addKey}>
+              <div className="row">
+                <div className="field" style={{ flex: 1, minWidth: 320 }}>
+                  <label>Public key</label>
+                  <input
+                    value={pubkey}
+                    onChange={(e) => setPubkey(e.target.value)}
+                    placeholder="ssh-ed25519 AAAAC3Nza… you@laptop"
+                    spellCheck={false}
+                  />
+                </div>
+                <div className="field">
+                  <label>Name (optional)</label>
+                  <input
+                    value={keyName}
+                    onChange={(e) => setKeyName(e.target.value)}
+                    placeholder="laptop"
+                    style={{ width: 140 }}
+                  />
+                </div>
+                <button type="submit" disabled={!pubkey.trim()}>
+                  Add key
+                </button>
+              </div>
+            </form>
+            <p className="sub" style={{ margin: "12px 0 0" }}>
+              No key yet? Run{" "}
+              <code>ssh-keygen -t ed25519</code> then paste{" "}
+              <code>~/.ssh/id_ed25519.pub</code>.
+            </p>
+          </div>
+
+          {sshKeys.length > 0 && (
+            <div className="card">
+              <div className="applist">
+                {sshKeys.map((k) => (
+                  <div className="approw" key={k.id}>
+                    <div>
+                      <div className="appname">{k.name || "unnamed key"}</div>
+                      <div className="appport">{k.fingerprint}</div>
+                    </div>
+                    <button
+                      className="sm ghost"
+                      onClick={async () => {
+                        await api.deleteSshKey(k.id);
+                        reloadKeys();
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      )}
     </>
   );
 }

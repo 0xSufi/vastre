@@ -30,7 +30,11 @@ BUILTIN = [
             "JUPYTER_DIR": "/workspace",
             "DATA_DIRECTORY": "/workspace/",
             "OPEN_BUTTON_PORT": "1111",
-            "PORTAL_CONFIG": f"{PORTAL}|localhost:8080:18080:/:Jupyter",
+            "PORTAL_CONFIG": (
+                f"{PORTAL}"
+                "|localhost:8080:18080:/lab:Jupyter Lab"
+                "|localhost:6006:16006:/:TensorBoard"
+            ),
         },
         "onstart": (
             "pip install --no-cache-dir jupyterlab >/dev/null 2>&1; "
@@ -56,7 +60,10 @@ BUILTIN = [
         "image": "vllm/vllm-openai:latest",
         "launch_mode": "entrypoint",
         "ports": ["8000/tcp"],
-        "env": {"MODEL": "Qwen/Qwen2.5-0.5B-Instruct"},
+        "env": {
+            "MODEL": "Qwen/Qwen2.5-0.5B-Instruct",
+            "PORTAL_CONFIG": "localhost:8000:18000:/v1/models:vLLM (OpenAI API)",
+        },
         "onstart": None,
         # Serving needs real VRAM; do not offer this on a 6 GB card.
         "extra_filters": {"gpu_ram": {"gte": 16}},
@@ -69,9 +76,23 @@ BUILTIN = [
         "image": "ollama/ollama:latest",
         "launch_mode": "entrypoint",
         "ports": ["11434/tcp"],
-        "env": {},
+        "env": {"PORTAL_CONFIG": "localhost:11434:11434:/:Ollama API"},
         "extra_filters": {"gpu_ram": {"gte": 8}},
         "recommended_disk_gb": 40.0,
+        "recommended": True,
+    },
+    {
+        "name": "Jupyter (slim)",
+        "description": "JupyterLab on a small base. Fast to pull, no CUDA stack.",
+        "image": "python:3.11-slim",
+        "launch_mode": "jupyter",
+        "ports": ["22/tcp", "8080/tcp", "1111/tcp"],
+        "env": {
+            "JUPYTER_DIR": "/workspace",
+            "PORTAL_CONFIG": f"{PORTAL}|localhost:8080:18080:/lab:Jupyter Lab",
+        },
+        "onstart": None,
+        "recommended_disk_gb": 5.0,
         "recommended": True,
     },
     {
@@ -80,7 +101,7 @@ BUILTIN = [
         "image": "python:3.11-alpine",
         "launch_mode": "entrypoint",
         "ports": ["8080/tcp"],
-        "env": {},
+        "env": {"PORTAL_CONFIG": "localhost:8080:18080:/:Demo web server"},
         "onstart": "echo hello-from-vastre > /index.html && cd / && python -m http.server 8080",
         "recommended_disk_gb": 2.0,
         "recommended": False,
