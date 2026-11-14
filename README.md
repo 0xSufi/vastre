@@ -179,7 +179,29 @@ socket — the same position a real renter is in. Selling a GPU you cannot deliv
 is the defining failure of a GPU marketplace, and it is exactly what no
 outside-the-container check can catch.
 
-Register a remote fleet with `make fleet FLEET_HOSTS="spark server"`.
+### Running the fleet
+
+`make fleet-install` installs the agent as a **systemd unit** on localhost and
+every host in `FLEET_HOSTS`, and `make fleet-status` reports whether it is up:
+
+```
+--- localhost --- active
+--- spark --- active
+--- server --- active
+  [18] Quadro P5000   online=True  verified=False workstation
+  [19] GB10           online=True  verified=False spark-3b62
+  [20] RTX 3090       online=True  verified=True  binyu-Super-Server
+```
+
+This matters more than it looks. An agent started over ssh dies with that
+session, which is how a machine silently drops out of the marketplace. The unit
+is `Restart=always` and `enabled`, so it survives logout, `kill -9` and reboot.
+The API key lives in a root-only `/opt/vastre/agent.env` rather than the unit
+file, so it does not appear in `systemctl cat` or process listings.
+
+Note the two `verified=False` rows: those hosts have healthy drivers but no
+NVIDIA Container Toolkit, so the control plane refuses to list them. That is the
+passthrough gate working, not a bug.
 
 ## What is faked, precisely
 
@@ -218,8 +240,8 @@ were deliberately cut to reach a working loop.
 - The metering sweep loads every live instance each tick. Fine for hundreds,
   not for hundreds of thousands.
 - Agent state lives in one JSON file; there is no crash-consistency story.
-- Agents are started by hand. There is no service manager, so an agent dies with
-  the shell that launched it and a machine silently goes offline.
+- Reliability is a static 1.0, not measured from observed uptime, so the
+  reliability filter is currently decorative.
 - `docker compose` v2 is required. Legacy `docker-compose` v1.29 cannot run this
   (it reads `ContainerConfig`, removed from image inspect in Docker 25+). The
   Makefile auto-detects whichever binary is present.

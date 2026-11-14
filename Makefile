@@ -6,7 +6,7 @@ API ?= http://localhost:8000
 # `docker-compose` binary (v1). Pick whichever this machine actually has.
 COMPOSE := $(shell docker compose version >/dev/null 2>&1 && echo "docker compose" || echo "docker-compose")
 
-.PHONY: help venv dev-api dev-agent dev-web test demo gpu-check up down logs clean fleet shots build
+.PHONY: help venv dev-api dev-agent dev-web test demo gpu-check up down logs clean fleet fleet-install fleet-status shots build
 
 help:
 	@echo "make venv      - create .venv and install python deps"
@@ -18,6 +18,8 @@ help:
 	@echo "make dev-agent - run a host agent locally (needs VASTRE_API_KEY)"
 	@echo "make dev-web   - run the console dev server"
 	@echo "make fleet     - register every host in FLEET_HOSTS over ssh"
+	@echo "make fleet-install - install the agent as a systemd unit on every host"
+	@echo "make fleet-status  - is the agent running everywhere?"
 	@echo "make down      - stop compose and remove rental containers"
 
 venv:
@@ -70,6 +72,17 @@ dev-web:
 # able to reach CONTROL_URL.
 FLEET_HOSTS ?= spark server
 CONTROL_URL ?= http://$(shell hostname -I | awk '{print $$1}'):8000
+HOST_KEY = $(shell cat .demo/host.key 2>/dev/null)
+
+# Install the agent as a systemd unit so machines survive logout and reboot.
+# Agents started over ssh die with the session, which is how a machine silently
+# leaves the marketplace.
+fleet-install:
+	FLEET_HOSTS="$(FLEET_HOSTS)" API=$(API) ./scripts/fleet.sh install
+
+fleet-status:
+	FLEET_HOSTS="$(FLEET_HOSTS)" API=$(API) ./scripts/fleet.sh status
+
 fleet:
 	@test -f .demo/host.key || { echo "run 'make demo' first to mint a host key"; exit 1; }
 	@for h in $(FLEET_HOSTS); do \
