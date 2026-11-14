@@ -149,6 +149,21 @@ def main():
         # ------------------------------------------------------------ 2 --
         step("Host sets a price; the machine becomes a listed offer")
         price = 0.50
+        if not m.get("gpu_passthrough"):
+            info(
+                f"{YELLOW}this host cannot pass a GPU into a container "
+                f"({m.get('passthrough_msg')}).{RESET}"
+            )
+            info(
+                "The control plane refuses to list such a machine, which is "
+                "correct: it would be selling GPUs it cannot deliver."
+            )
+            info(
+                "To run this demo here anyway, start the API with "
+                "ALLOW_NO_GPU_PASSTHROUGH=1 (rentals then run CPU-only)."
+            )
+            info("To do it properly, install the NVIDIA Container Toolkit and "
+                 "use `make gpu-check`.")
         call(
             "PUT", f"/api/v0/machines/{m['id']}/asks/",
             {"dph_base": price, "storage_cost": 0.10, "inet_up_cost": 4.0,

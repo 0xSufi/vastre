@@ -37,7 +37,8 @@ services:
       # Demo hosts rarely have the NVIDIA Container Toolkit installed. Never
       # set this in a real deployment: it lets a machine advertise GPUs it
       # cannot actually place a container on.
-      ALLOW_NO_GPU_PASSTHROUGH: "${ALLOW_NO_GPU_PASSTHROUGH:-1}"
+      ALLOW_NO_GPU_PASSTHROUGH: "${ALLOW_NO_GPU_PASSTHROUGH:-0}"
+      MIN_DISK_GB: "${MIN_DISK_GB:-40}"
     depends_on:
       db:
         condition: service_healthy

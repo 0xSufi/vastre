@@ -56,7 +56,12 @@ MIN_INET_DOWN = 100.0  # Mbps
 MIN_INET_UP = 20.0  # Mbps
 MIN_CPU_CORES_PER_GPU = 2
 MIN_CPU_RAM_MB_PER_GPU = 8000
-MIN_DISK_GB = 40.0
+
+# How much free disk a host must offer before it can list. This is a marketplace
+# policy choice rather than a hardware fact — an operator serving small
+# inference containers can set it far lower than one serving training jobs — so
+# it is configurable. Renters see the actual figure as `disk_space` on the offer.
+MIN_DISK_GB = float(os.environ.get("MIN_DISK_GB", "40"))
 
 
 def dlperf_for(machine) -> float:

@@ -89,6 +89,20 @@ def list_machine(
     if body.min_gpu > m.num_gpus:
         raise HTTPException(400, "min_gpu exceeds the machine's GPU count")
 
+    # Refuse to publish an offer for GPUs the host cannot actually hand to a
+    # container. Unlisting on the next hardware report is not enough on its own:
+    # without this, a host can simply re-list and keep selling until the next
+    # heartbeat lands.
+    from ..verification import ALLOW_NO_PASSTHROUGH
+
+    if not m.gpu_passthrough and not ALLOW_NO_PASSTHROUGH:
+        raise HTTPException(
+            409,
+            "cannot list: GPU passthrough is not working on this machine "
+            f"({m.passthrough_msg or 'unknown'}). Install the NVIDIA Container "
+            "Toolkit and run `nvidia-ctk runtime configure --runtime=docker`.",
+        )
+
     m.dph_base = Decimal(str(body.dph_base))
     m.storage_cost = Decimal(str(body.storage_cost))
     m.inet_up_cost = Decimal(str(body.inet_up_cost))

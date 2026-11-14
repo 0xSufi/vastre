@@ -12,6 +12,7 @@ make venv          # python deps
 make up            # postgres + control plane + console, from clean
 make demo          # the eight steps of a rental, unattended
 make test          # 26 tests
+make gpu-check     # rent a GPU offer, prove the container sees that GPU
 ```
 
 `make demo` finishes by printing the ledger and exits non-zero if it does not
@@ -116,18 +117,41 @@ Two findings came straight out of that heterogeneity:
 - **GB10 reports `[N/A]` for `memory.total`.** Unified-memory parts expose no
   discrete VRAM, so every numeric field out of `nvidia-smi` has to tolerate it;
   the agent falls back to host RAM.
-- **None of the three could pass a GPU into a container.** All had healthy
-  drivers; none had the container toolkit. See `ALLOW_NO_GPU_PASSTHROUGH` below.
+- **A healthy driver does not mean a rentable GPU.** All three had working
+  `nvidia-smi`; none could run `docker run --gpus` until the NVIDIA Container
+  Toolkit was installed separately. That gap is invisible to every check that
+  runs outside a container, which is why the agent probes the path it rents.
+
+### GPU delivery, proven end to end
+
+`binyu-Super-Server` (RTX 3090) now has the toolkit installed and passes
+verification with no override. `make gpu-check` rents a verified offer, has the
+workload report the GPU it sees from inside the container, and asserts it
+against what the offer promised:
+
+```
+offer 12001: promises RTX 3090 (24576 MiB) at $0.1414/hr
+reported from inside the rented container:
+  NVIDIA GeForce RTX 3090, 24576 MiB, GPU-6dd5e0e9-..., 580.126.09
+PASS - sold 'RTX 3090', container sees 'NVIDIA GeForce RTX 3090'.
+settled: 114 ledger rows, sum +0.00000000
+```
+
+The check runs purely over HTTP against the rented port, never the host's docker
+socket — the same position a real renter is in. Selling a GPU you cannot deliver
+is the defining failure of a GPU marketplace, and it is exactly what no
+outside-the-container check can catch.
 
 Register a remote fleet with `make fleet FLEET_HOSTS="spark server"`.
 
 ## What is faked, precisely
 
-- **GPU passthrough is bypassed in demos.** `ALLOW_NO_GPU_PASSTHROUGH=1` lets a
-  machine list without a working NVIDIA container runtime, and the agent omits
-  `--gpus`, so rentals run CPU-only. Containers, ports, quotas, metering and
-  settlement are all real; only the GPU handoff is skipped. **Never set this in a
-  real deployment** — it lets a machine advertise GPUs it cannot deliver.
+- **GPU passthrough is real, but the escape hatch still exists.**
+  `ALLOW_NO_GPU_PASSTHROUGH` now defaults to **0**, and a verified machine has
+  genuinely proven `docker run --gpus` works. Setting it to 1 lets a host
+  without the NVIDIA Container Toolkit list anyway and run rentals CPU-only,
+  which is useful on a laptop. **Never set it in a real deployment** — it lets a
+  machine advertise GPUs it cannot deliver.
 - **Hardware probing falls back to a simulated profile** when no NVIDIA GPU is
   present (`--simulate rtx4090|rtx3090|h100`), so the stack runs on a laptop or
   in CI. Everything above `nvidia-smi` is the real code path.
