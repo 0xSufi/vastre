@@ -6,7 +6,7 @@ API ?= http://localhost:8000
 # `docker-compose` binary (v1). Pick whichever this machine actually has.
 COMPOSE := $(shell docker compose version >/dev/null 2>&1 && echo "docker compose" || echo "docker-compose")
 
-.PHONY: help venv dev-api dev-agent dev-web test demo gpu-check preempt-check up down logs clean fleet fleet-install fleet-status shots build
+.PHONY: help venv dev-api dev-agent dev-web test demo gpu-check ssh-check preempt-check up down logs clean fleet fleet-install fleet-status shots build
 
 help:
 	@echo "make venv      - create .venv and install python deps"
@@ -14,6 +14,7 @@ help:
 	@echo "make up        - bring up db + api + web in docker compose"
 	@echo "make demo      - run the full 8-step rental loop end to end"
 	@echo "make gpu-check - rent a GPU offer and prove the container sees that GPU"
+	@echo "make ssh-check - rent an ssh template and actually log into the container"
 	@echo "make preempt-check - outbid a running instance and prove ledgers balance"
 	@echo "make dev-api   - run the control plane locally"
 	@echo "make dev-agent - run a host agent locally (needs VASTRE_API_KEY)"
@@ -54,6 +55,9 @@ demo:
 
 # Rents a verified GPU offer and asserts the container sees the GPU that was
 # sold. Requires a host with the NVIDIA Container Toolkit actually working.
+ssh-check:
+	$(PY) scripts/verify_ssh.py $(if $(MACHINE),--machine-id $(MACHINE),)
+
 preempt-check:
 	$(PY) scripts/preempt_demo.py $(if $(MACHINE),--machine-id $(MACHINE),)
 

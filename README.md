@@ -12,6 +12,8 @@ make venv          # python deps
 make up            # postgres + control plane + console, from clean
 make demo          # the eight steps of a rental, unattended
 make test          # 96 tests
+make ssh-check     # rent an ssh template and actually log in
+make preempt-check # outbid a running instance; ledgers must still balance
 make gpu-check     # rent a GPU offer, prove the container sees that GPU
 ```
 
@@ -89,6 +91,17 @@ slice-level ones run over the synthesised rows.
 **Isolation is plain unprivileged Docker.** No gVisor, no Kata. That is what the
 real product does; protecting renters *from hosts* is handled by market
 segmentation (a vetted tier), not by cryptography.
+
+## Proving it, not claiming it
+
+Three checks run against real hardware rather than mocks. Each rents, verifies,
+destroys, and asserts the ledger closed at zero.
+
+| Command | Proves |
+|---|---|
+| `make ssh-check` | logs into a rented container over ssh with the advertised command, confirms the GPU sold is the GPU visible inside, and that password auth is refused |
+| `make gpu-check` | the container reports the GPU model that was sold, over HTTP only |
+| `make preempt-check` | a higher bid preempts a running instance, data survives, it resumes, both ledgers balance |
 
 ## Getting in
 
@@ -205,96 +218,25 @@ passthrough gate working, not a bug.
 
 ## What is faked, precisely
 
-- **GPU passthrough is real, but the escape hatch still exists.**
-  `ALLOW_NO_GPU_PASSTHROUGH` now defaults to **0**, and a verified machine has
-  genuinely proven `docker run --gpus` works. Setting it to 1 lets a host
-  without the NVIDIA Container Toolkit list anyway and run rentals CPU-only,
-  which is useful on a laptop. **Never set it in a real deployment** — it lets a
-  machine advertise GPUs it cannot deliver.
 - **Hardware probing falls back to a simulated profile** when no NVIDIA GPU is
   present (`--simulate rtx4090|rtx3090|h100`), so the stack runs on a laptop or
   in CI. Everything above `nvidia-smi` is the real code path.
+- **`ALLOW_NO_GPU_PASSTHROUGH` still exists.** It defaults to 0 and a verified
+  machine has genuinely proven `docker run --gpus` works. Setting it to 1 lets a
+  host without the NVIDIA Container Toolkit list anyway and run rentals
+  CPU-only, which is useful on a laptop and dishonest in production.
 - **Disk quotas degrade.** Per-container limits use `--storage-opt size=`, which
-  needs XFS with project quotas. On overlay2 without pquota Docker rejects it and
-  the agent retries without the quota rather than failing the rental. Production
-  would refuse to list such a host instead.
+  needs XFS with project quotas. On overlay2 without pquota Docker rejects it
+  and the agent retries without the quota rather than failing the rental.
+  Production would refuse to list such a host instead.
 - **Payments are Stripe test-mode shaped, not integrated.** Top-ups credit the
   ledger directly; there is no PaymentIntent confirmation and no payout rail.
 - **Bandwidth metering reads `docker stats`,** which is coarse and container-
   scoped rather than billed at the network edge.
 - **`/api/v0/users/` is open signup** with no auth, for demo convenience.
-
-## Interruptible rentals
-
-Two kinds of contract compete for a machine's GPUs. On-demand is a promise: the
-renter owns that capacity until they release it. Interruptible is an auction —
-cheaper, but it runs only while nobody outbids it and no on-demand renter wants
-the hardware.
-
-`api/app/scheduler.py` is the single place that decides who runs, so the priority
-rule has one implementation rather than one per call site. On-demand outranks
-every bid; among bids the higher price wins; ties favour the incumbent so
-rentals do not churn on equal prices.
-
-A preempted instance releases its GPUs but keeps its disk, stops being billed
-for compute, keeps being billed for storage, and resumes on its own when
-capacity returns. `make preempt-check` proves it end to end:
-
-```
-  [1] low bid  $0.05/GPU-hr -> instance 18   running
-  [2] high bid $0.09/GPU-hr -> instance 19; preempted [18]
-      loser stopped, data kept / winner running
-  [3] loser billed no compute while preempted (storage continues)
-  [4] winner destroyed; loser resumed automatically
-
-    loser   instance 18   162 rows  sum +0.00000000  balanced
-    winner  instance 19   123 rows  sum +0.00000000  balanced
-```
-
-## Volumes
-
-Storage that outlives the instance that mounted it. Volumes are machine-local,
-as the real product's are: the bytes sit on one host's disk, so a volume can
-only attach to instances on that machine. Making them portable would mean a
-network filesystem and a different performance story.
-
-They bill independently of any instance — that is what you are paying for — at a
-rate locked when the volume is created, so a host cannot reprice storage you
-already committed to. Deleting one is refused while an instance still mounts it.
-
-Verified on the RTX 3090: wrote `/workspace/data.txt`, destroyed the instance
-entirely, rented a fresh one, mounted the same volume, and read the file back.
-
-## Reserved contracts
-
-Pre-pay for a term and the rate drops: 10% at a week, 25% at a month, 50% at a
-quarter. The money becomes **escrow held against that contract**, not revenue —
-it is still the renter's until metered away, which is precisely what makes an
-early cancellation refundable. Nothing is posted to the ledger when you reserve,
-because no money has changed hands yet.
-
-Metering then draws the escrow down first and only falls back to account credit
-once it is empty, so an expired reservation degrades to ordinary on-demand
-rather than stopping dead. The discount comes out of the whole pie: the host
-earns 80% of the *discounted* rate, not 80% of the full one.
-
-Verified live: reserved 30 days on a $0.14/hr contract for **$75.60** (from
-$100.80), ran briefly, cancelled, and **$75.5988 came back** — with the ledger
-still at 0.00000000 across 267 rows.
-
-## Teams and scoped keys
-
-An account's primary API key can do anything the account can, including spend
-its money. Scoped keys exist so a CI job or a shared script can be given
-something weaker: a `readonly` key may GET but is refused every write, enforced
-once in `auth.py` rather than remembered at each of thirty routes. A key's value
-is returned exactly once, at creation; listing them shows a preview only.
-
-Teams grant members role-limited access to the owner's resources rather than
-owning anything themselves, which keeps billing unambiguous — there is always
-exactly one account the money comes from. Roles are ordered
-`viewer < member < admin < owner`, and a non-member gets a 404 rather than a
-403, so team existence is not leaked.
+- **Reliability is a static 1.0**, not measured from observed uptime, so the
+  reliability filter is currently decorative.
+- **DLPerf is a shape, not a calibration** — see Verification below.
 
 ## Not built
 
