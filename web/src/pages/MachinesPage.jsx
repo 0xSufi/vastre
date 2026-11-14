@@ -5,8 +5,14 @@ import { usePoll } from "../lib/account.jsx";
 export default function MachinesPage() {
   const [error, setError] = useState(null);
   const [prices, setPrices] = useState({});
+  const [showDead, setShowDead] = useState(false);
   const { data, error: loadError, reload } = usePoll(() => api.machines(), 3000);
-  const rows = data?.machines || [];
+  const all = data?.machines || [];
+  // A machine unseen for an hour is a ghost: a wiped agent state dir, a
+  // decommissioned box. Showing every one ever registered buries the machines
+  // that are actually earning.
+  const dead = all.filter((m) => (m.seconds_since_heartbeat ?? 1e9) > 3600);
+  const rows = showDead ? all : all.filter((m) => !dead.includes(m));
 
   async function list(m) {
     setError(null);
@@ -35,6 +41,26 @@ export default function MachinesPage() {
         a container.
       </p>
       {(error || loadError) && <div className="err">{error || loadError}</div>}
+
+      <div className="stat-row" style={{ marginBottom: 18 }}>
+        <div className="stat">
+          <div className="l">Online</div>
+          <div className="v" style={{ color: "var(--ok)" }}>{data?.online ?? 0}</div>
+        </div>
+        <div className="stat">
+          <div className="l">Earning</div>
+          <div className="v">{all.filter((m) => m.online && m.listed).length}</div>
+        </div>
+        <div className="stat">
+          <div className="l">GPUs in use</div>
+          <div className="v">
+            {all.filter((m) => m.online).reduce((a, m) => a + m.gpus_rented, 0)}
+            <span style={{ fontSize: 14, color: "var(--ink-3)" }}>
+              /{all.filter((m) => m.online).reduce((a, m) => a + m.num_gpus, 0)}
+            </span>
+          </div>
+        </div>
+      </div>
 
       <div className="panel scroll">
         <table>
@@ -96,13 +122,23 @@ export default function MachinesPage() {
             ))}
           </tbody>
         </table>
-        {!rows.length && (
+        {!rows.length && !dead.length && (
           <div className="empty">
             This account hosts no machines. Install the agent on a box with a
             GPU — <code>make fleet-install</code> — using this account's key.
           </div>
         )}
       </div>
+
+      {dead.length > 0 && (
+        <p className="sub" style={{ marginTop: 14 }}>
+          {dead.length} machine{dead.length === 1 ? "" : "s"} not seen in over an
+          hour{" "}
+          <button className="sm ghost" onClick={() => setShowDead(!showDead)}>
+            {showDead ? "Hide" : "Show"}
+          </button>
+        </p>
+      )}
     </>
   );
 }

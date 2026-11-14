@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..auth import current_machine, current_user
 from ..db import get_db
-from ..models import Instance, Machine, User
+from ..models import Instance, Machine, User, new_key
 
 router = APIRouter(prefix="/api/v0", tags=["daemon"])
 
@@ -50,6 +50,23 @@ def identify(
         )
         if machine and machine.host_id != user.id:
             raise HTTPException(403, "machine belongs to another host")
+
+    if machine is None and body.hostname:
+        # Reclaim rather than duplicate. An agent that lost its state dir — a
+        # reinstall, a wiped /var/lib, a fresh container — is still the same
+        # physical box, and minting a new row each time buries the live machine
+        # under its own ghosts. Only rows with no live rental are reclaimable,
+        # so an active contract can never be silently re-pointed at.
+        candidate = (
+            db.query(Machine)
+            .filter(Machine.host_id == user.id, Machine.hostname == body.hostname)
+            .order_by(Machine.id.desc())
+            .first()
+        )
+        if candidate is not None and candidate.gpus_rented() == 0:
+            machine = candidate
+            # The old key is void: whoever held it can no longer drive this box.
+            machine.machine_key = new_key("mk")
 
     if machine is None:
         machine = Machine(host_id=user.id, hostname=body.hostname)

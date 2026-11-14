@@ -40,6 +40,7 @@ function TemplateStrip({ templates, selected, onSelect, onClear }) {
               {MODE_LABEL[t.launch_mode]}
             </span>
             <span className="tpl-name">{t.name}</span>
+            <span className="tpl-desc">{t.description}</span>
             <span className="tpl-img">{t.image}</span>
           </button>
         ))}

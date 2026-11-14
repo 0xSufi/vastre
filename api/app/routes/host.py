@@ -1,4 +1,5 @@
 """Host-facing API: list machines, set pricing, unlist."""
+import datetime as dt
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -51,14 +52,31 @@ def machine_json(m: Machine) -> dict:
         "min_gpu": m.min_gpu,
         "min_bid": _f(m.min_bid),
         "last_heartbeat": m.last_heartbeat.isoformat() if m.last_heartbeat else None,
+        "seconds_since_heartbeat": (
+            None if m.last_heartbeat is None
+            else int((dt.datetime.now(dt.timezone.utc) - (
+                m.last_heartbeat if m.last_heartbeat.tzinfo
+                else m.last_heartbeat.replace(tzinfo=dt.timezone.utc))).total_seconds())
+        ),
         "unmet_requirements": unmet_requirements(m),
     }
 
 
 @router.get("/machines/")
 def show_machines(host: User = Depends(current_host), db: Session = Depends(get_db)):
-    rows = db.query(Machine).filter(Machine.host_id == host.id).order_by(Machine.id).all()
-    return {"success": True, "machines": [machine_json(m) for m in rows]}
+    rows = db.query(Machine).filter(Machine.host_id == host.id).all()
+    # Online first, then most-recently-seen. A host with a long history should
+    # open on the machines that are actually earning, not on its oldest row.
+    rows.sort(
+        key=lambda m: (m.online, m.last_heartbeat or dt.datetime.min.replace(tzinfo=dt.timezone.utc)),
+        reverse=True,
+    )
+    return {
+        "success": True,
+        "machines": [machine_json(m) for m in rows],
+        "online": sum(1 for m in rows if m.online),
+        "total": len(rows),
+    }
 
 
 class ListMachineIn(BaseModel):
