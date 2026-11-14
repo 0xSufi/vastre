@@ -11,7 +11,7 @@ nothing stubbed on the critical path.
 make venv          # python deps
 make up            # postgres + control plane + console, from clean
 make demo          # the eight steps of a rental, unattended
-make test          # 63 tests
+make test          # 81 tests
 make gpu-check     # rent a GPU offer, prove the container sees that GPU
 ```
 
@@ -265,9 +265,26 @@ already committed to. Deleting one is refused while an instance still mounts it.
 Verified on the RTX 3090: wrote `/workspace/data.txt`, destroyed the instance
 entirely, rented a fresh one, mounted the same volume, and read the file back.
 
+## Reserved contracts
+
+Pre-pay for a term and the rate drops: 10% at a week, 25% at a month, 50% at a
+quarter. The money becomes **escrow held against that contract**, not revenue —
+it is still the renter's until metered away, which is precisely what makes an
+early cancellation refundable. Nothing is posted to the ledger when you reserve,
+because no money has changed hands yet.
+
+Metering then draws the escrow down first and only falls back to account credit
+once it is empty, so an expired reservation degrades to ordinary on-demand
+rather than stopping dead. The discount comes out of the whole pie: the host
+earns 80% of the *discounted* rate, not 80% of the full one.
+
+Verified live: reserved 30 days on a $0.14/hr contract for **$75.60** (from
+$100.80), ran briefly, cancelled, and **$75.5988 came back** — with the ledger
+still at 0.00000000 across 267 rows.
+
 ## Not built
 
-Reserved pre-pay, cloud sync,
+Cloud sync,
 serverless autoscaling, VMs, clusters and overlay networks, teams and RBAC, 2FA,
 real payouts, SOC 2. These are roughly half the effort of the full product and
 were deliberately cut to reach a working loop.

@@ -80,7 +80,15 @@ def post_charge(db, inst: Instance, kind: str, amount: Decimal, note: str = "") 
 
     renter = db.get(User, inst.renter_id)
     host = db.get(User, machine.host_id)
-    renter.credit = q(Decimal(renter.credit) - amount)
+
+    # Escrow is drawn down before account credit.
+    from_reserve = min(Decimal(inst.reserved_balance or 0), amount)
+    if from_reserve > 0:
+        inst.reserved_balance = q(Decimal(inst.reserved_balance) - from_reserve)
+    remainder = amount - from_reserve
+    if remainder > 0:
+        renter.credit = q(Decimal(renter.credit) - remainder)
+
     host.earnings = q(Decimal(host.earnings) + host_share)
     return amount
 
@@ -95,7 +103,11 @@ def meter_instance(db, inst: Instance, now=None) -> dict:
 
     hours = elapsed / Decimal(3600)
     renter = db.get(User, inst.renter_id)
-    budget = Decimal(renter.credit)
+    # A reserved contract spends its escrow first. Only once that is exhausted
+    # does it fall back to the account balance, which is what makes an expired
+    # reservation degrade to ordinary on-demand rather than simply stopping.
+    reserve = Decimal(inst.reserved_balance or 0)
+    budget = reserve + Decimal(renter.credit)
 
     charges = {}
 

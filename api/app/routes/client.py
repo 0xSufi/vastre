@@ -298,6 +298,10 @@ def instance_json(inst: Instance, machine: Machine | None = None) -> dict:
         "label": inst.label,
         "volume_id": inst.volume_id,
         "volume_mount": inst.volume_mount,
+        "is_reserved": inst.is_reserved,
+        "reserved_until": inst.reserved_until.isoformat() if inst.reserved_until else None,
+        "reserved_balance": _f(inst.reserved_balance),
+        "reserved_discount": inst.reserved_discount,
         "is_bid": inst.is_bid,
         "bid_price": _f(inst.bid_price),
         "preempted": inst.preempted,
@@ -504,9 +508,17 @@ def destroy_instance(
     instance_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)
 ):
     inst = _owned(db, instance_id, user)
+    refund = Decimal(0)
     if inst.destroyed_at is None:
         # Settle the final partial second before releasing the contract.
         billing.meter_instance(db, inst)
+        # Unused escrow goes back to the renter. It was never revenue, so no
+        # ledger entry is needed - the money simply returns to the balance it
+        # came from.
+        refund = Decimal(inst.reserved_balance or 0)
+        if refund > 0:
+            user.credit = billing.q(Decimal(user.credit) + refund)
+            inst.reserved_balance = Decimal(0)
         inst.intended_status = "destroyed"
         inst.destroyed_at = _now()
         inst.actual_status = None
@@ -514,10 +526,78 @@ def destroy_instance(
         # Releasing capacity may let a preempted bid come back.
         scheduler.rebalance(db, db.get(Machine, inst.machine_id))
         db.commit()
-    return {"success": True, "destroyed": inst.id}
+    return {"success": True, "destroyed": inst.id, "refunded": float(refund)}
 
 
 # ------------------------------------------------------------------ billing --
+# Longer commitments earn a bigger discount, capped at half price like the real
+# product's. These are marketplace policy, not physics.
+RESERVE_TIERS = [(7, 0.10), (30, 0.25), (90, 0.50)]
+
+
+class ReserveIn(BaseModel):
+    days: int = Field(ge=1, le=365)
+
+
+def discount_for(days: int) -> float:
+    rate = 0.0
+    for threshold, pct in RESERVE_TIERS:
+        if days >= threshold:
+            rate = pct
+    return rate
+
+
+@router.post("/instances/{instance_id}/reserve/")
+def reserve_instance(
+    instance_id: int,
+    body: ReserveIn,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Pre-pay for a term in exchange for a discounted rate.
+
+    The money becomes escrow held against this contract, not revenue: it is
+    still the renter's until metered away, which is what makes an early
+    cancellation refundable.
+    """
+    inst = _owned(db, instance_id, user)
+    if inst.destroyed_at is not None:
+        raise HTTPException(409, "instance is destroyed")
+    if inst.is_bid:
+        raise HTTPException(400, "interruptible contracts cannot be reserved")
+    if inst.is_reserved:
+        raise HTTPException(409, "already reserved; wait for the term to end")
+
+    rate = discount_for(body.days)
+    hours = Decimal(body.days) * 24
+    full = Decimal(inst.dph_locked) * hours
+    owed = billing.q(full * (Decimal(1) - Decimal(str(rate))))
+
+    if Decimal(user.credit) < owed:
+        raise HTTPException(
+            402,
+            f"reserving {body.days} days costs {float(owed):.2f} at a "
+            f"{int(rate * 100)}% discount; balance is {float(user.credit):.2f}",
+        )
+
+    # Escrow: leaves the spendable balance, but is not yet anyone's revenue.
+    user.credit = billing.q(Decimal(user.credit) - owed)
+    inst.reserved_balance = billing.q(Decimal(inst.reserved_balance) + owed)
+    inst.reserved_discount = rate
+    inst.reserved_until = _now() + dt.timedelta(days=body.days)
+    # The discount applies to the rate from here on.
+    inst.dph_locked = billing.q(Decimal(inst.dph_locked) * (Decimal(1) - Decimal(str(rate))))
+    db.commit()
+    return {
+        "success": True,
+        "days": body.days,
+        "discount": rate,
+        "prepaid": float(owed),
+        "reserved_until": inst.reserved_until.isoformat(),
+        "instance": instance_json(inst),
+    }
+
+
 class ChangeBidIn(BaseModel):
     bid_price: float
 

@@ -240,6 +240,13 @@ class Instance(Base):
 
     # Interruptible rentals hold their GPUs only while nobody outbids them and
     # no on-demand renter wants the capacity.
+    # Reserved contracts pre-pay for a term in exchange for a discount. The
+    # prepaid money is escrow, not revenue: it stays the renter's until metered
+    # away, so it is held here rather than posted to the ledger up front.
+    reserved_until = Column(DateTime(timezone=True))
+    reserved_balance = Column(MONEY, nullable=False, default=0)
+    reserved_discount = Column(Float, nullable=False, default=0.0)
+
     is_bid = Column(Boolean, nullable=False, default=False)
     bid_price = Column(MONEY, nullable=False, default=0)  # per GPU-hour
     preempted = Column(Boolean, nullable=False, default=False)
@@ -285,6 +292,15 @@ class Instance(Base):
         if self.destroyed_at is not None:
             return False
         return not (self.is_bid and self.preempted)
+
+    @property
+    def is_reserved(self) -> bool:
+        if self.reserved_until is None:
+            return False
+        until = self.reserved_until
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=dt.timezone.utc)
+        return until > _now()
 
     @property
     def priority(self) -> tuple:
