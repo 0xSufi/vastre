@@ -21,7 +21,10 @@ export default function BillingPage() {
   return (
     <>
       <h1>Billing</h1>
-      <p className="sub">Prepaid credit, burned per second. Charges stop the instant it reaches zero.</p>
+      <p className="sub">
+        Credit is prepaid and burned by the second. Everything stops the instant
+        it reaches zero — there is no overdraft.
+      </p>
       {(error || loadError) && <div className="err">{error || loadError}</div>}
 
       <div className="stat-row">
@@ -44,25 +47,21 @@ export default function BillingPage() {
       <CryptoTopUp />
 
       <h2>Ledger</h2>
-      <div className="card scroll">
-        <table>
-          <thead><tr><th>When</th><th>Kind</th><th>Party</th><th className="num">Amount</th><th>Instance</th><th>Note</th></tr></thead>
-          <tbody>
-            {entries.slice(0, 60).map((e, idx) => (
-              <tr key={idx}>
-                <td>{new Date(e.ts).toLocaleTimeString()}</td>
-                <td>{e.kind}</td>
-                <td>{e.party}</td>
-                <td className="num" style={{ color: e.amount < 0 ? "var(--stop)" : "var(--ok)" }}>
-                  {e.amount >= 0 ? "+" : ""}{e.amount.toFixed(8)}
-                </td>
-                <td>{e.instance_id ?? "-"}</td>
-                <td>{e.note}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {!entries.length && <div className="empty">No ledger entries yet.</div>}
+      <div className="panel">
+        {entries.slice(0, 40).map((e, idx) => (
+          <div className="ledger-row" key={idx}>
+            <span className="ledger-time">{new Date(e.ts).toLocaleTimeString()}</span>
+            <span>
+              {e.kind}
+              {e.instance_id ? ` · instance ${e.instance_id}` : ""}
+              <span className="appport" style={{ display: "block" }}>{e.note}</span>
+            </span>
+            <span className={`ledger-amt ${e.amount >= 0 ? "amt-pos" : "amt-neg"}`}>
+              {e.amount >= 0 ? "+" : "−"}{Math.abs(e.amount).toFixed(8)}
+            </span>
+          </div>
+        ))}
+        {!entries.length && <div className="empty">Nothing billed yet.</div>}
       </div>
     </>
   );

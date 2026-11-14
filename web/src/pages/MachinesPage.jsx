@@ -28,34 +28,61 @@ export default function MachinesPage() {
 
   return (
     <>
-      <h1>Machines</h1>
-      <p className="sub">Your hosted hardware. A machine must be online and verified before it earns.</p>
+      <h1>Fleet</h1>
+      <p className="sub">
+        Hardware you host. A machine earns only while it is online, verified and
+        listed — and it cannot be verified unless it can actually hand a GPU to
+        a container.
+      </p>
       {(error || loadError) && <div className="err">{error || loadError}</div>}
 
-      <div className="card scroll">
+      <div className="panel scroll">
         <table>
           <thead>
             <tr>
-              <th>ID</th><th>Host</th><th>GPU</th><th className="num">DLPerf</th>
-              <th className="num">Used</th><th>State</th><th className="num">$/GPU-hr</th><th />
+              <th>State</th><th>Host</th><th>GPU</th>
+              <th className="num">DLPerf</th><th className="num">In use</th>
+              <th className="num">$/GPU-hr</th><th />
             </tr>
           </thead>
           <tbody>
             {rows.map((m) => (
               <tr key={m.id}>
-                <td>{m.id}</td>
-                <td>{m.hostname}<div style={{ color: "var(--ink-3)" }}>{m.geolocation}</div></td>
-                <td>{m.gpu_name} x{m.num_gpus}<div style={{ color: "var(--ink-3)" }}>
-                  {(m.gpu_ram_mb / 1024).toFixed(0)}GB · CUDA {m.cuda_max_good}</div></td>
-                <td className="num">{Number(m.dlperf).toFixed(1)}</td>
-                <td className="num">{m.gpus_rented}/{m.num_gpus}</td>
                 <td>
-                  <span className={`pill ${m.online ? "p-ok" : "p-stop"}`}>{m.online ? "online" : "offline"}</span>{" "}
-                  <span className={`pill ${m.verified ? "p-ok" : "p-warn"}`}>{m.verified ? "verified" : "unverified"}</span>{" "}
-                  <span className={`pill ${m.listed ? "p-ok" : "p-mute"}`}>{m.listed ? "listed" : "unlisted"}</span>
+                  <div className="state">
+                    <span className={`dot ${m.online ? (m.verified ? "dot-run" : "dot-load") : "dot-off"}`} />
+                    {m.online ? (m.listed ? "earning" : "idle") : "offline"}
+                  </div>
+                  <div style={{ marginTop: 6, display: "flex", gap: 5, flexWrap: "wrap" }}>
+                    <span className={`pill ${m.verified ? "p-ok" : "p-warn"}`}>
+                      {m.verified ? "verified" : "unverified"}
+                    </span>
+                    {m.listed && <span className="pill p-accent">listed</span>}
+                  </div>
                   {(m.unmet_requirements || []).map((r) => (
-                    <div key={r} style={{ color: "var(--warn)", marginTop: 4 }}>{r}</div>
+                    <div key={r} className="appport" style={{ color: "var(--warn)", marginTop: 5, whiteSpace: "normal", maxWidth: 240 }}>{r}</div>
                   ))}
+                </td>
+                <td>
+                  <div className="gpu-cell">
+                    <span className="gpu-name">{m.hostname}</span>
+                    <span className="gpu-sub">{m.geolocation} · machine {m.id}</span>
+                  </div>
+                </td>
+                <td>
+                  <div className="gpu-cell">
+                    <span className="gpu-name">{m.gpu_name} ×{m.num_gpus}</span>
+                    <span className="gpu-sub">{(m.gpu_ram_mb / 1024).toFixed(0)} GB · CUDA {m.cuda_max_good}</span>
+                  </div>
+                </td>
+                <td className="num">{Number(m.dlperf).toFixed(1)}</td>
+                <td className="num">
+                  <div className="perf-cell">
+                    <div className="perf-bar">
+                      <i style={{ width: `${(m.gpus_rented / Math.max(1, m.num_gpus)) * 100}%` }} />
+                    </div>
+                    <span className="perf-val">{m.gpus_rented}/{m.num_gpus}</span>
+                  </div>
                 </td>
                 <td className="num">
                   <input style={{ width: 90 }} defaultValue={m.dph_base}
@@ -69,7 +96,12 @@ export default function MachinesPage() {
             ))}
           </tbody>
         </table>
-        {!rows.length && <div className="empty">No machines. Run the agent with a host API key.</div>}
+        {!rows.length && (
+          <div className="empty">
+            This account hosts no machines. Install the agent on a box with a
+            GPU — <code>make fleet-install</code> — using this account's key.
+          </div>
+        )}
       </div>
     </>
   );

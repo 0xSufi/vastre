@@ -37,10 +37,10 @@ function Nav() {
         <img src="/brand/logosquared.png" alt="Dyspel" className="brand-mark" />
         <span className="brand-name">vastre</span>
       </NavLink>
-      <NavLink to="/create">Search</NavLink>
+      <NavLink to="/create">Market</NavLink>
       <NavLink to="/instances">Instances</NavLink>
       <NavLink to="/billing">Billing</NavLink>
-      <NavLink to="/machines">Machines</NavLink>
+      <NavLink to="/machines">Fleet</NavLink>
       <NavLink to="/key">API key</NavLink>
       <span className="spacer" />
       {me ? (
