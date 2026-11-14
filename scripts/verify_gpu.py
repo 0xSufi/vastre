@@ -70,7 +70,11 @@ def main():
     ap.add_argument("--image", default="ubuntu:24.04")
     args = ap.parse_args()
 
-    rk = open(".demo/renter.key").read().strip()
+    # Self-contained: mint and fund a fresh account rather than depending on a
+    # key file whose balance some earlier run may have drained.
+    run = os.urandom(3).hex()
+    rk = call("POST", f"/api/v0/users/?email=gpucheck-{run}@example.com")["api_key"]
+    call("POST", "/api/v0/users/current/credit/", {"amount": 2.0}, key=rk)
 
     print(f"{BOLD}GPU delivery check{RESET}  ({API})")
 
