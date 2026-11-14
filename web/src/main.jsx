@@ -33,7 +33,10 @@ function Nav() {
   const { me } = useAccount();
   return (
     <nav className="nav">
-      <span className="brand">vastre</span>
+      <NavLink to="/create" className="brand" aria-label="vastre home">
+        <img src="/brand/logosquared.png" alt="Dyspel" className="brand-mark" />
+        <span className="brand-name">vastre</span>
+      </NavLink>
       <NavLink to="/create">Search</NavLink>
       <NavLink to="/instances">Instances</NavLink>
       <NavLink to="/billing">Billing</NavLink>
@@ -48,6 +51,15 @@ function Nav() {
         </NavLink>
       )}
     </nav>
+  );
+}
+
+function Footer() {
+  return (
+    <footer className="site-footer">
+      <img src="/brand/logotype.png" alt="Dyspel" className="footer-logotype" />
+      <span className="footer-note">GPU marketplace · built on Dyspel</span>
+    </footer>
   );
 }
 
@@ -68,6 +80,7 @@ function App() {
             <Route path="/key" element={<KeyPage />} />
           </Routes>
         </div>
+        <Footer />
       </AccountProvider>
     </BrowserRouter>
   );

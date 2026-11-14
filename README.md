@@ -34,6 +34,21 @@ balance.
       PASS — ledger balances to zero; renter debited and host credited to the cent.
 ```
 
+## Branding
+
+The console carries Dyspel branding, sourced from
+`/data2/code/Dyspel/cwd/monorepo`:
+
+- **logosquared** in the nav and as the favicon — the mark ships on its own
+  `#171b2a` ground, so it needs no plate behind it
+- **logotype** in the footer, where the wordmark has room to read
+- palette taken from the artwork rather than invented: `#171b2a` surfaces on a
+  `#0b0d15` ground, with the brand cyan `#60a5fa` documented in
+  `apps/pi/src/brand.ts` as the accent
+- JetBrains Mono / Inter, matching the fleet Tailwind config
+
+Assets live in `web/public/brand/`.
+
 ## What runs
 
 | Component | Stack | What it does |
