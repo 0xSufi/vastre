@@ -49,6 +49,7 @@ def machine_json(m: Machine) -> dict:
         "inet_up_cost": _f(m.inet_up_cost),
         "inet_down_cost": _f(m.inet_down_cost),
         "min_gpu": m.min_gpu,
+        "min_bid": _f(m.min_bid),
         "last_heartbeat": m.last_heartbeat.isoformat() if m.last_heartbeat else None,
         "unmet_requirements": unmet_requirements(m),
     }
@@ -66,6 +67,7 @@ class ListMachineIn(BaseModel):
     inet_up_cost: float = Field(default=0.0, ge=0)  # USD per TB
     inet_down_cost: float = Field(default=0.0, ge=0)  # USD per TB
     min_gpu: int = Field(default=1, ge=1)
+    min_bid: float = Field(default=0.0, ge=0)  # floor for interruptible bids
 
 
 def _owned(db, machine_id: int, host: User) -> Machine:
@@ -108,6 +110,7 @@ def list_machine(
     m.inet_up_cost = Decimal(str(body.inet_up_cost))
     m.inet_down_cost = Decimal(str(body.inet_down_cost))
     m.min_gpu = body.min_gpu
+    m.min_bid = Decimal(str(body.min_bid))
     m.listed = True
     db.commit()
     return {"success": True, "machine": machine_json(m)}

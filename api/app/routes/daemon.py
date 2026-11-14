@@ -151,7 +151,11 @@ def heartbeat(
         if r is None:
             continue
         inst.actual_status = r.actual_status
-        inst.status_msg = r.status_msg
+        # The control plane owns the explanation when it deliberately stopped an
+        # instance. An agent report that raced that decision must not overwrite
+        # "preempted" with a stale launch error the renter cannot act on.
+        if not (inst.preempted and inst.intended_status == "stopped"):
+            inst.status_msg = r.status_msg
         if r.container_id:
             inst.container_id = r.container_id
         if r.port_map:

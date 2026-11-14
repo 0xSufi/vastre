@@ -45,6 +45,7 @@ FIELDS = {
     "machine_id": ("machine", int),
     "host_id": ("machine", int),
     "storage_cost": ("machine", float),
+    "min_bid": ("slice", float),
 }
 
 # Search field -> ORM column, where the names differ.
@@ -203,6 +204,7 @@ def offer_from(machine: Machine, n_gpus: int, disk_gb: float = 10.0) -> dict:
         "verified": bool(machine.verified),
         "rentable": bool(machine.listed and machine.online),
         "min_gpu": machine.min_gpu,
+        "min_bid": float(round(Decimal(machine.min_bid or 0) * n_gpus, 6)),
         "hostname": machine.hostname,
     }
 

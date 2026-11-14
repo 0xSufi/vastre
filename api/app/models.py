@@ -136,6 +136,9 @@ class Machine(Base):
     inet_up_cost = Column(MONEY, nullable=False, default=0)  # USD per TB
     inet_down_cost = Column(MONEY, nullable=False, default=0)  # USD per TB
     min_gpu = Column(Integer, nullable=False, default=1)  # slicing granularity
+    # Floor for interruptible bids, per GPU-hour. Below dph_base by convention:
+    # the host would rather earn something than idle.
+    min_bid = Column(MONEY, nullable=False, default=0)
 
     listed = Column(Boolean, nullable=False, default=False)
     last_heartbeat = Column(DateTime(timezone=True))
@@ -233,6 +236,12 @@ class Instance(Base):
     # authorized_keys inside the container.
     ssh_keys = Column(JSON, default=list)
 
+    # Interruptible rentals hold their GPUs only while nobody outbids them and
+    # no on-demand renter wants the capacity.
+    is_bid = Column(Boolean, nullable=False, default=False)
+    bid_price = Column(MONEY, nullable=False, default=0)  # per GPU-hour
+    preempted = Column(Boolean, nullable=False, default=False)
+
     intended_status = Column(String(16), nullable=False, default="running")
     actual_status = Column(String(16))
     status_msg = Column(Text)
@@ -264,11 +273,38 @@ class Instance(Base):
 
     @property
     def holds_capacity(self) -> bool:
-        """A stopped instance still occupies its GPUs; a destroyed one does not."""
-        return self.destroyed_at is None
+        """Does this contract still occupy GPUs?
+
+        A stopped on-demand instance does: the renter paid for exclusivity and
+        can restart. A preempted interruptible one does not - releasing its GPUs
+        is the whole point of losing the auction - though it keeps its disk, and
+        keeps being billed for that storage.
+        """
+        if self.destroyed_at is not None:
+            return False
+        return not (self.is_bid and self.preempted)
+
+    @property
+    def priority(self) -> tuple:
+        """Ordering for capacity. Higher sorts first.
+
+        On-demand outranks every bid, and among bids the higher price wins;
+        ties break by age so an established rental is not churned by a newcomer
+        matching its price exactly.
+        """
+        from decimal import Decimal as _D
+
+        on_demand = 0 if self.is_bid else 1
+        return (on_demand, _D(self.bid_price or 0), -(self.id or 0))
 
     @property
     def bills_compute(self) -> bool:
+        """Compute bills only while the container is actually running.
+
+        A preempted interruptible instance is not running, so it stops costing
+        compute the moment it loses the auction - that is what the renter is
+        buying by accepting interruption.
+        """
         return self.destroyed_at is None and self.actual_status == "running"
 
     @property

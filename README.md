@@ -11,7 +11,7 @@ nothing stubbed on the critical path.
 make venv          # python deps
 make up            # postgres + control plane + console, from clean
 make demo          # the eight steps of a rental, unattended
-make test          # 42 tests
+make test          # 55 tests
 make gpu-check     # rent a GPU offer, prove the container sees that GPU
 ```
 
@@ -224,9 +224,36 @@ passthrough gate working, not a bug.
   scoped rather than billed at the network edge.
 - **`/api/v0/users/` is open signup** with no auth, for demo convenience.
 
+## Interruptible rentals
+
+Two kinds of contract compete for a machine's GPUs. On-demand is a promise: the
+renter owns that capacity until they release it. Interruptible is an auction —
+cheaper, but it runs only while nobody outbids it and no on-demand renter wants
+the hardware.
+
+`api/app/scheduler.py` is the single place that decides who runs, so the priority
+rule has one implementation rather than one per call site. On-demand outranks
+every bid; among bids the higher price wins; ties favour the incumbent so
+rentals do not churn on equal prices.
+
+A preempted instance releases its GPUs but keeps its disk, stops being billed
+for compute, keeps being billed for storage, and resumes on its own when
+capacity returns. `make preempt-check` proves it end to end:
+
+```
+  [1] low bid  $0.05/GPU-hr -> instance 18   running
+  [2] high bid $0.09/GPU-hr -> instance 19; preempted [18]
+      loser stopped, data kept / winner running
+  [3] loser billed no compute while preempted (storage continues)
+  [4] winner destroyed; loser resumed automatically
+
+    loser   instance 18   162 rows  sum +0.00000000  balanced
+    winner  instance 19   123 rows  sum +0.00000000  balanced
+```
+
 ## Not built
 
-Interruptible bidding and preemption, reserved pre-pay, volumes and cloud sync,
+Reserved pre-pay, volumes and cloud sync,
 serverless autoscaling, VMs, clusters and overlay networks, teams and RBAC, 2FA,
 real payouts, SOC 2. These are roughly half the effort of the full product and
 were deliberately cut to reach a working loop.

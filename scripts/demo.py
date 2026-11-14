@@ -96,7 +96,11 @@ def main():
     renter = call("POST", f"/api/v0/users/?email=demo-renter-{run_id}@example.com")
     hk, rk = host["api_key"], renter["api_key"]
     os.makedirs(".demo", exist_ok=True)
-    open(".demo/host.key", "w").write(hk)
+    # Deliberately NOT .demo/host.key: that file is the fleet's identity, baked
+    # into the systemd units, and a demo run minting fresh accounts must not
+    # silently repoint the whole fleet at an account with no machines.
+    open(".demo/demo-host.key", "w").write(hk)
+    open(".demo/demo-renter.key", "w").write(rk)
     open(".demo/renter.key", "w").write(rk)
 
     # ---------------------------------------------------------------- 1 --

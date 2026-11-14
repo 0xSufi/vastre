@@ -6,7 +6,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from .. import billing, search
+from .. import billing, scheduler, search
 from ..auth import current_user
 from ..db import get_db
 from ..models import Instance, Ledger, Machine, SSHKey, Template, User
@@ -192,6 +192,9 @@ class CreateInstanceIn(BaseModel):
     label: str | None = None
     ssh: bool = True
     jupyter: bool = False
+    # Bid price per GPU-hour. Set it to rent interruptibly: cheaper, but the
+    # instance stops when outbid or when an on-demand renter wants the GPUs.
+    bid_price: float | None = None
 
 
 def instance_json(inst: Instance, machine: Machine | None = None) -> dict:
@@ -208,6 +211,9 @@ def instance_json(inst: Instance, machine: Machine | None = None) -> dict:
         "image": inst.image,
         "disk_gb": inst.disk_gb,
         "label": inst.label,
+        "is_bid": inst.is_bid,
+        "bid_price": _f(inst.bid_price),
+        "preempted": inst.preempted,
         "ports": inst.ports or [],
         "port_map": inst.port_map or {},
         "ssh_host": inst.ssh_host,
@@ -250,8 +256,22 @@ def create_instance(
         raise HTTPException(
             400, f"machine rents in multiples of {machine.min_gpu} GPUs"
         )
-    if n > machine.gpus_available():
-        raise HTTPException(409, f"only {machine.gpus_available()} GPUs free")
+    is_bid = body.bid_price is not None
+    bid = Decimal(str(body.bid_price)) if is_bid else Decimal(0)
+    if is_bid:
+        floor = Decimal(machine.min_bid or 0)
+        if bid < floor:
+            raise HTTPException(
+                400, f"bid must be at least the host's minimum of {float(floor):.4f}/GPU-hr"
+            )
+    if not scheduler.can_admit(db, machine, n, is_bid, bid):
+        free = machine.gpus_available()
+        raise HTTPException(
+            409,
+            f"only {free} GPUs free; a higher bid or an on-demand rental would be needed"
+            if is_bid
+            else f"only {free} GPUs free",
+        )
 
     if Decimal(user.credit) <= 0:
         raise HTTPException(402, "no prepaid credit; top up before renting")
@@ -273,15 +293,11 @@ def create_instance(
         env.setdefault("VASTRE_LAUNCH_MODE", template.launch_mode)
 
     # Allocate specific GPU indices so the agent can pin them.
-    taken = {
-        idx
-        for other in machine.instances
-        if other.holds_capacity
-        for idx in (other.gpu_idxs or [])
-    }
-    free = [i for i in range(machine.num_gpus) if i not in taken][:n]
+    free = scheduler.free_gpu_indices(db, machine, n)
     if len(free) < n:
-        raise HTTPException(409, "GPU capacity changed; retry")
+        # Room exists only by displacing a lower bid; take those GPUs and let
+        # rebalance() move the loser out below.
+        free = list(range(machine.num_gpus))[:n]
 
     disk_gb = float(body.disk_gb or (template.recommended_disk_gb if template else 10.0))
 
@@ -311,16 +327,26 @@ def create_instance(
         intended_status="running",
         actual_status=None,
         # Terms are locked here and never re-read from the machine afterwards.
-        dph_locked=Decimal(machine.dph_base) * n,
+        is_bid=is_bid,
+        bid_price=bid,
+        dph_locked=(bid if is_bid else Decimal(machine.dph_base)) * n,
         storage_cost_locked=Decimal(machine.storage_cost),
         inet_up_cost_locked=Decimal(machine.inet_up_cost),
         inet_down_cost_locked=Decimal(machine.inet_down_cost),
         ssh_host=machine.public_ipaddr,
     )
     db.add(inst)
+    db.flush()
+    # A new claim can displace a weaker one; decide it in one place.
+    outcome = scheduler.rebalance(db, machine)
     db.commit()
     db.refresh(inst)
-    return {"success": True, "new_contract": inst.id, "instance": instance_json(inst, machine)}
+    return {
+        "success": True,
+        "new_contract": inst.id,
+        "instance": instance_json(inst, machine),
+        "preempted": outcome["preempted"],
+    }
 
 
 @router.get("/instances/")
@@ -383,11 +409,48 @@ def destroy_instance(
         inst.intended_status = "destroyed"
         inst.destroyed_at = _now()
         inst.actual_status = None
+        db.flush()
+        # Releasing capacity may let a preempted bid come back.
+        scheduler.rebalance(db, db.get(Machine, inst.machine_id))
         db.commit()
     return {"success": True, "destroyed": inst.id}
 
 
 # ------------------------------------------------------------------ billing --
+class ChangeBidIn(BaseModel):
+    bid_price: float
+
+
+@router.put("/instances/{instance_id}/bid/")
+def change_bid(
+    instance_id: int,
+    body: ChangeBidIn,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Raise or lower a bid. Raising can reclaim capacity; lowering can lose it."""
+    inst = _owned(db, instance_id, user)
+    if not inst.is_bid:
+        raise HTTPException(400, "this is an on-demand contract; its price is fixed")
+    if inst.destroyed_at is not None:
+        raise HTTPException(409, "instance is destroyed")
+
+    machine = db.get(Machine, inst.machine_id)
+    new_bid = Decimal(str(body.bid_price))
+    if new_bid < Decimal(machine.min_bid or 0):
+        raise HTTPException(400, "below the host's minimum bid")
+
+    # Settle at the old rate before the new one applies, so the ledger never
+    # bills past time at a price that was not in force.
+    billing.meter_instance(db, inst)
+    inst.bid_price = new_bid
+    inst.dph_locked = new_bid * (inst.num_gpus or 1)
+    db.flush()
+    outcome = scheduler.rebalance(db, machine)
+    db.commit()
+    return {"success": True, "instance": instance_json(inst), **outcome}
+
+
 class AttachKeyIn(BaseModel):
     public_key: str
 

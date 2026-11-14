@@ -354,8 +354,21 @@ class Docker:
         elif spec.get("onstart"):
             args += ["sh", "-c", spec["onstart"]]
 
+        # A container with this name may already exist: a previous create that
+        # was slow to appear in `docker ps`, or an agent restart mid-launch.
+        # Adopting it is correct and idempotent; creating a second one is not.
+        existing = self.inspect_id(name)
+        if existing:
+            self.start(name)
+            return existing, None
+
         r = self._run(args)
         if r.returncode != 0:
+            if "already in use" in (r.stderr or ""):
+                adopted = self.inspect_id(name)
+                if adopted:
+                    self.start(name)
+                    return adopted, None
             # Retry without the storage quota, which is the option most likely
             # to be unsupported on a given host's storage driver.
             if quota_gb and "storage-opt" in (r.stderr or ""):
@@ -363,6 +376,13 @@ class Docker:
                 return self.create(name, spec, gpu_idxs, port_map, None, boot_dir)
             return None, (r.stderr or "").strip()[:500]
         return r.stdout.strip()[:64], None
+
+    def inspect_id(self, name):
+        """Container id for `name`, or None. Includes stopped containers."""
+        if not self.enabled:
+            return None
+        r = self._run(["inspect", "-f", "{{.Id}}", name])
+        return r.stdout.strip()[:64] if r.returncode == 0 and r.stdout.strip() else None
 
     def start(self, name):
         return self._run(["start", name]).returncode == 0
