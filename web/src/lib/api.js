@@ -34,11 +34,32 @@ async function req(method, path, body) {
   } catch {
     data = { detail: text };
   }
-  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  if (!res.ok) {
+    // The backend's auth errors are accurate but useless to someone looking at
+    // a web page. Say what to actually do about it.
+    if (res.status === 401) {
+      throw new Error(
+        getKey()
+          ? "That API key was not recognised. Check it on the API key page."
+          : "No API key set. Open the API key page to create an account or paste an existing key."
+      );
+    }
+    if (res.status === 403) {
+      throw new Error(data.detail || "This account is not allowed to do that.");
+    }
+    throw new Error(data.detail || `HTTP ${res.status}`);
+  }
   return data;
 }
 
 export const api = {
+  // Open signup, matching the backend. A real deployment would put auth and
+  // identity checks in front of this.
+  createAccount: (email, isHost) =>
+    req(
+      "POST",
+      `/api/v0/users/?email=${encodeURIComponent(email)}&is_host=${isHost ? "true" : "false"}`
+    ),
   me: () => req("GET", "/api/v0/users/current/"),
   addCredit: (amount) => req("POST", "/api/v0/users/current/credit/", { amount }),
   offers: (query) => req("POST", "/api/v0/bundles/", query || {}),

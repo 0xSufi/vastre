@@ -32,11 +32,16 @@ export function AccountProvider({ children }) {
     return () => clearInterval(t);
   }, [refresh]);
 
-  return <Ctx.Provider value={{ me, error, refresh }}>{children}</Ctx.Provider>;
+  const hasKey = Boolean(getKey());
+  return (
+    <Ctx.Provider value={{ me, error, refresh, hasKey }}>{children}</Ctx.Provider>
+  );
 }
 
 export function useAccount() {
-  return useContext(Ctx) || { me: null, error: null, refresh: () => {} };
+  return (
+    useContext(Ctx) || { me: null, error: null, refresh: () => {}, hasKey: false }
+  );
 }
 
 /** Poll any async loader on an interval, exposing {data, error, reload}. */

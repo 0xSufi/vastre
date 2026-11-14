@@ -167,3 +167,19 @@ label { display: block; font-size: 11px; color: var(--ink-3); margin-bottom: 4px
 }
 .stat .l { font-size: 10.5px; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.07em; }
 .stat .v { font-family: var(--mono); font-size: 19px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+
+.setup-banner {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  background: rgba(224, 179, 65, 0.1);
+  border-bottom: 1px solid rgba(224, 179, 65, 0.35);
+  color: #ffdb8a;
+  padding: 10px 20px;
+  font-size: 13px;
+}
+.setup-banner a { color: #ffdb8a; font-weight: 650; text-decoration: underline; }
+.balance-off { color: var(--warn); text-decoration: none; }
+.balance-off:hover { text-decoration: none; filter: brightness(1.15); }

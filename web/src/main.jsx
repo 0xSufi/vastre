@@ -1,6 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { BrowserRouter, NavLink, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
 
 import "./styles.css";
 import { AccountProvider, useAccount } from "./lib/account.jsx";
@@ -11,6 +11,23 @@ import BillingPage from "./pages/BillingPage.jsx";
 import MachinesPage from "./pages/MachinesPage.jsx";
 import KeyPage from "./pages/KeyPage.jsx";
 import { usd } from "./lib/api.js";
+
+function SetupBanner() {
+  const { me, hasKey } = useAccount();
+  const { pathname } = useLocation();
+  // Browsing offers works without a key because search is public, which makes
+  // it easy to think you are signed in until the first action fails. Say so up
+  // front instead.
+  if (pathname === "/key" || (hasKey && me)) return null;
+  return (
+    <div className="setup-banner">
+      {hasKey
+        ? "Your API key was not accepted — anything beyond browsing offers will fail."
+        : "You are browsing anonymously. Renting, billing and machines need an API key."}
+      <NavLink to="/key">Set up a key &rarr;</NavLink>
+    </div>
+  );
+}
 
 function Nav() {
   const { me } = useAccount();
@@ -23,7 +40,13 @@ function Nav() {
       <NavLink to="/machines">Machines</NavLink>
       <NavLink to="/key">API key</NavLink>
       <span className="spacer" />
-      {me && <span className="balance">{usd(me.credit, 6)} credit</span>}
+      {me ? (
+        <span className="balance">{usd(me.credit, 6)} credit</span>
+      ) : (
+        <NavLink to="/key" className="balance balance-off">
+          not signed in
+        </NavLink>
+      )}
     </nav>
   );
 }
@@ -33,6 +56,7 @@ function App() {
     <BrowserRouter>
       <AccountProvider>
         <Nav />
+        <SetupBanner />
         <div className="wrap">
           <Routes>
             <Route path="/" element={<Navigate to="/create" replace />} />
