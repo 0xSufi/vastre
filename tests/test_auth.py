@@ -19,9 +19,21 @@ def test_write_methods_cover_everything_that_changes_state():
 
 
 def test_new_keys_are_live_and_full_scope_by_default():
+    """Column defaults land at insert, not construction, so check through a session."""
+    from app.db import Base
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine, future=True)()
     k = ApiKey(user_id=1)
-    assert k.scope == "full"
+    db.add(k)
+    db.flush()
+    assert k.scope == "full", "a key with no scope must not be more permissive"
+    assert k.key.startswith("vk_")
     assert k.live
+    db.close()
 
 
 def test_revoking_a_key_kills_it():
