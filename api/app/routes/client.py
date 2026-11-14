@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from .. import billing, scheduler, search
 from ..auth import current_user
 from ..db import get_db
-from ..models import Instance, Ledger, Machine, SSHKey, Template, User, Volume
+from ..models import ApiKey, Instance, Ledger, Machine, ROLE_RANK, ROLES, SSHKey, Team, TeamMember, Template, User, Volume
 
 router = APIRouter(prefix="/api/v0", tags=["client"])
 
@@ -52,6 +52,188 @@ def add_credit(
     )
     db.commit()
     return {"success": True, "added": float(amount), "credit": _f(user.credit)}
+
+
+# -------------------------------------------------------------- api keys --
+class ApiKeyIn(BaseModel):
+    name: str | None = None
+    scope: str = "full"
+
+
+@router.get("/auth/apikeys/")
+def list_api_keys(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    rows = (
+        db.query(ApiKey)
+        .filter(ApiKey.user_id == user.id, ApiKey.revoked_at.is_(None))
+        .order_by(ApiKey.id)
+        .all()
+    )
+    return {
+        "success": True,
+        "api_keys": [
+            {
+                "id": k.id,
+                "name": k.name,
+                "scope": k.scope,
+                # Never echo a key after creation; show enough to identify it.
+                "key_preview": f"{k.key[:11]}…{k.key[-4:]}",
+                "created_at": k.created_at.isoformat() if k.created_at else None,
+                "last_used_at": k.last_used_at.isoformat() if k.last_used_at else None,
+            }
+            for k in rows
+        ],
+    }
+
+
+@router.post("/auth/apikeys/")
+def create_api_key(
+    body: ApiKeyIn, user: User = Depends(current_user), db: Session = Depends(get_db)
+):
+    """Mint a scoped key. This is the only time its value is returned."""
+    if body.scope not in ("full", "readonly"):
+        raise HTTPException(400, "scope must be 'full' or 'readonly'")
+    key = ApiKey(user_id=user.id, name=body.name, scope=body.scope)
+    db.add(key)
+    db.commit()
+    db.refresh(key)
+    return {
+        "success": True,
+        "api_key": {"id": key.id, "name": key.name, "scope": key.scope, "key": key.key},
+        "note": "Store this now. It is not shown again.",
+    }
+
+
+@router.delete("/auth/apikeys/{key_id}/")
+def revoke_api_key(
+    key_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)
+):
+    key = db.get(ApiKey, key_id)
+    if key is None or key.user_id != user.id or not key.live:
+        raise HTTPException(404, "no such key")
+    key.revoked_at = _now()
+    db.commit()
+    return {"success": True, "revoked": key_id}
+
+
+# ----------------------------------------------------------------- teams --
+class TeamIn(BaseModel):
+    name: str
+
+
+class MemberIn(BaseModel):
+    email: str
+    role: str = "member"
+
+
+def _team_role(db, team_id: int, user_id: int) -> str | None:
+    team = db.get(Team, team_id)
+    if team is None:
+        return None
+    if team.owner_id == user_id:
+        return "owner"
+    m = (
+        db.query(TeamMember)
+        .filter(TeamMember.team_id == team_id, TeamMember.user_id == user_id)
+        .one_or_none()
+    )
+    return m.role if m else None
+
+
+def _require_role(db, team_id: int, user: User, minimum: str) -> Team:
+    role = _team_role(db, team_id, user.id)
+    if role is None:
+        raise HTTPException(404, "no such team")
+    if ROLE_RANK[role] < ROLE_RANK[minimum]:
+        raise HTTPException(
+            403, f"this action needs the {minimum} role or higher; you are {role}"
+        )
+    return db.get(Team, team_id)
+
+
+@router.get("/team/")
+def list_teams(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    owned = db.query(Team).filter(Team.owner_id == user.id).all()
+    joined = (
+        db.query(Team)
+        .join(TeamMember, TeamMember.team_id == Team.id)
+        .filter(TeamMember.user_id == user.id)
+        .all()
+    )
+    seen, out = set(), []
+    for t in owned + joined:
+        if t.id in seen:
+            continue
+        seen.add(t.id)
+        out.append({"id": t.id, "name": t.name, "role": _team_role(db, t.id, user.id)})
+    return {"success": True, "teams": out}
+
+
+@router.post("/team/")
+def create_team(
+    body: TeamIn, user: User = Depends(current_user), db: Session = Depends(get_db)
+):
+    team = Team(name=body.name, owner_id=user.id)
+    db.add(team)
+    db.commit()
+    db.refresh(team)
+    return {"success": True, "team": {"id": team.id, "name": team.name, "role": "owner"}}
+
+
+@router.get("/team/{team_id}/members/")
+def list_members(
+    team_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)
+):
+    _require_role(db, team_id, user, "viewer")
+    team = db.get(Team, team_id)
+    rows = db.query(TeamMember).filter(TeamMember.team_id == team_id).all()
+    owner = db.get(User, team.owner_id)
+    members = [{"email": owner.email, "role": "owner", "id": None}]
+    for m in rows:
+        u = db.get(User, m.user_id)
+        members.append({"id": m.id, "email": u.email if u else "?", "role": m.role})
+    return {"success": True, "members": members}
+
+
+@router.post("/team/{team_id}/members/")
+def add_member(
+    team_id: int,
+    body: MemberIn,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    _require_role(db, team_id, user, "admin")
+    if body.role not in ROLES or body.role == "owner":
+        raise HTTPException(400, f"role must be one of {', '.join(r for r in ROLES if r != 'owner')}")
+    target = db.query(User).filter(User.email == body.email).one_or_none()
+    if target is None:
+        raise HTTPException(404, "no account with that email")
+    existing = (
+        db.query(TeamMember)
+        .filter(TeamMember.team_id == team_id, TeamMember.user_id == target.id)
+        .one_or_none()
+    )
+    if existing:
+        existing.role = body.role
+    else:
+        db.add(TeamMember(team_id=team_id, user_id=target.id, role=body.role))
+    db.commit()
+    return {"success": True, "email": target.email, "role": body.role}
+
+
+@router.delete("/team/{team_id}/members/{member_id}/")
+def remove_member(
+    team_id: int,
+    member_id: int,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    _require_role(db, team_id, user, "admin")
+    m = db.get(TeamMember, member_id)
+    if m is None or m.team_id != team_id:
+        raise HTTPException(404, "no such member")
+    db.delete(m)
+    db.commit()
+    return {"success": True, "removed": member_id}
 
 
 # ---------------------------------------------------------------- ssh keys --

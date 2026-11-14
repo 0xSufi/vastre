@@ -52,6 +52,62 @@ class User(Base):
     instances = relationship("Instance", back_populates="renter")
 
 
+# What a role may do. Ordered: a role implies every capability below it.
+ROLES = ("viewer", "member", "admin", "owner")
+ROLE_RANK = {r: i for i, r in enumerate(ROLES)}
+
+
+class Team(Base):
+    """Shared ownership of machines and instances.
+
+    A team owns nothing itself; it grants its members access to the owner's
+    resources at a role-limited level. That keeps billing unambiguous - there is
+    always exactly one account the money comes from.
+    """
+
+    __tablename__ = "teams"
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String(128), nullable=False)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+
+
+class TeamMember(Base):
+    __tablename__ = "team_members"
+
+    id = Column(Integer, primary_key=True)
+    team_id = Column(Integer, ForeignKey("teams.id"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    role = Column(String(16), nullable=False, default="member")
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+
+
+class ApiKey(Base):
+    """A scoped credential.
+
+    The account's primary key is unscoped. These exist so a CI job or a shared
+    script can be given something that cannot spend money or destroy a rental,
+    which the primary key inherently can.
+    """
+
+    __tablename__ = "api_keys"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    name = Column(String(128))
+    key = Column(String(64), unique=True, nullable=False, default=lambda: new_key("vk"))
+    # "readonly" may only GET; "full" behaves like the account's own key.
+    scope = Column(String(16), nullable=False, default="full")
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+    last_used_at = Column(DateTime(timezone=True))
+    revoked_at = Column(DateTime(timezone=True))
+
+    @property
+    def live(self) -> bool:
+        return self.revoked_at is None
+
+
 class SSHKey(Base):
     """An account-level public key.
 

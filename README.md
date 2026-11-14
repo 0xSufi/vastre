@@ -11,7 +11,7 @@ nothing stubbed on the critical path.
 make venv          # python deps
 make up            # postgres + control plane + console, from clean
 make demo          # the eight steps of a rental, unattended
-make test          # 81 tests
+make test          # 96 tests
 make gpu-check     # rent a GPU offer, prove the container sees that GPU
 ```
 
@@ -281,6 +281,20 @@ earns 80% of the *discounted* rate, not 80% of the full one.
 Verified live: reserved 30 days on a $0.14/hr contract for **$75.60** (from
 $100.80), ran briefly, cancelled, and **$75.5988 came back** — with the ledger
 still at 0.00000000 across 267 rows.
+
+## Teams and scoped keys
+
+An account's primary API key can do anything the account can, including spend
+its money. Scoped keys exist so a CI job or a shared script can be given
+something weaker: a `readonly` key may GET but is refused every write, enforced
+once in `auth.py` rather than remembered at each of thirty routes. A key's value
+is returned exactly once, at creation; listing them shows a preview only.
+
+Teams grant members role-limited access to the owner's resources rather than
+owning anything themselves, which keeps billing unambiguous — there is always
+exactly one account the money comes from. Roles are ordered
+`viewer < member < admin < owner`, and a non-member gets a 404 rather than a
+403, so team existence is not leaked.
 
 ## Not built
 
