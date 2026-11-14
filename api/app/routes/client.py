@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from .. import billing, scheduler, search
 from ..auth import current_user
 from ..db import get_db
-from ..models import Instance, Ledger, Machine, SSHKey, Template, User
+from ..models import Instance, Ledger, Machine, SSHKey, Template, User, Volume
 
 router = APIRouter(prefix="/api/v0", tags=["client"])
 
@@ -152,6 +152,89 @@ def gpu_names(db: Session = Depends(get_db)):
     return {"success": True, "gpu_names": names}
 
 
+# ------------------------------------------------------------------ volumes --
+class VolumeIn(BaseModel):
+    machine_id: int
+    size_gb: float = Field(gt=0, le=10000)
+    name: str | None = None
+
+
+def volume_json(v: Volume, machine: Machine | None = None) -> dict:
+    return {
+        "id": v.id,
+        "name": v.name,
+        "machine_id": v.machine_id,
+        "gpu_name": machine.gpu_name if machine else None,
+        "size_gb": v.size_gb,
+        "storage_cost": _f(v.storage_cost_locked),
+        "cost_accrued": _f(v.cost_accrued),
+        "created_at": v.created_at.isoformat() if v.created_at else None,
+        "live": v.live,
+    }
+
+
+@router.get("/volumes/")
+def list_volumes(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    rows = (
+        db.query(Volume)
+        .filter(Volume.owner_id == user.id, Volume.deleted_at.is_(None))
+        .order_by(Volume.id)
+        .all()
+    )
+    return {
+        "success": True,
+        "volumes": [volume_json(v, db.get(Machine, v.machine_id)) for v in rows],
+    }
+
+
+@router.post("/volumes/")
+def create_volume(
+    body: VolumeIn, user: User = Depends(current_user), db: Session = Depends(get_db)
+):
+    machine = db.get(Machine, body.machine_id)
+    if machine is None or not machine.listed:
+        raise HTTPException(404, "no such machine")
+    if body.size_gb > (machine.disk_space_gb or 0):
+        raise HTTPException(
+            400, f"machine has only {machine.disk_space_gb:.1f} GB free"
+        )
+    vol = Volume(
+        owner_id=user.id,
+        machine_id=machine.id,
+        name=body.name,
+        size_gb=body.size_gb,
+        # Locked at creation: a host cannot reprice storage you already hold.
+        storage_cost_locked=Decimal(machine.storage_cost or 0),
+        last_billed_at=_now(),
+    )
+    db.add(vol)
+    db.commit()
+    db.refresh(vol)
+    return {"success": True, "volume": volume_json(vol, machine)}
+
+
+@router.delete("/volumes/{volume_id}/")
+def delete_volume(
+    volume_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)
+):
+    vol = db.get(Volume, volume_id)
+    if vol is None or vol.owner_id != user.id or not vol.live:
+        raise HTTPException(404, "no such volume")
+    attached = (
+        db.query(Instance)
+        .filter(Instance.volume_id == vol.id, Instance.destroyed_at.is_(None))
+        .count()
+    )
+    if attached:
+        raise HTTPException(
+            409, f"{attached} live instance(s) still mount this volume; destroy them first"
+        )
+    billing.meter_volume(db, vol)
+    vol.deleted_at = _now()
+    db.commit()
+    return {"success": True, "deleted": vol.id}
+
+
 # ---------------------------------------------------------------- templates --
 @router.get("/template/")
 def list_templates(db: Session = Depends(get_db)):
@@ -190,6 +273,8 @@ class CreateInstanceIn(BaseModel):
     env: dict = Field(default_factory=dict)
     ports: list[str] = Field(default_factory=list)
     label: str | None = None
+    volume_id: int | None = None
+    volume_mount: str = "/workspace"
     ssh: bool = True
     jupyter: bool = False
     # Bid price per GPU-hour. Set it to rent interruptibly: cheaper, but the
@@ -211,6 +296,8 @@ def instance_json(inst: Instance, machine: Machine | None = None) -> dict:
         "image": inst.image,
         "disk_gb": inst.disk_gb,
         "label": inst.label,
+        "volume_id": inst.volume_id,
+        "volume_mount": inst.volume_mount,
         "is_bid": inst.is_bid,
         "bid_price": _f(inst.bid_price),
         "preempted": inst.preempted,
@@ -299,6 +386,18 @@ def create_instance(
         # rebalance() move the loser out below.
         free = list(range(machine.num_gpus))[:n]
 
+    volume = None
+    if body.volume_id is not None:
+        volume = db.get(Volume, body.volume_id)
+        if volume is None or volume.owner_id != user.id or not volume.live:
+            raise HTTPException(404, "no such volume")
+        if volume.machine_id != machine.id:
+            raise HTTPException(
+                400,
+                "that volume lives on another machine; volumes are machine-local "
+                "and cannot follow an instance",
+            )
+
     disk_gb = float(body.disk_gb or (template.recommended_disk_gb if template else 10.0))
 
     # Snapshot the renter's public keys onto the contract. Copying rather than
@@ -324,6 +423,8 @@ def create_instance(
         ports=ports,
         label=body.label,
         ssh_keys=key_texts,
+        volume_id=volume.id if volume else None,
+        volume_mount=body.volume_mount if volume else None,
         intended_status="running",
         actual_status=None,
         # Terms are locked here and never re-read from the machine afterwards.

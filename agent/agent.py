@@ -31,6 +31,9 @@ from bootstrap import PORTAL_PY, render_init
 STATE_DIR = Path(os.environ.get("AGENT_STATE_DIR", "/var/lib/vastre"))
 # Per-instance bootstrap files, bind-mounted read-only into each container.
 INSTANCE_DIR = STATE_DIR / "instances"
+# Volume data lives outside the per-instance tree on purpose: it must survive
+# the instance that mounted it being destroyed.
+VOLUME_DIR = STATE_DIR / "volumes"
 HEARTBEAT_INTERVAL = float(os.environ.get("HEARTBEAT_INTERVAL", "3"))
 
 # Ports handed out to containers. Real hosts expose a bounded range and the
@@ -322,6 +325,14 @@ class Docker:
         # Read-only so a tenant cannot rewrite what runs as their PID 1.
         if boot_dir:
             args += ["-v", f"{boot_dir}:/vastre:ro"]
+
+        # A volume outlives the instance, so it is mounted read-write from a
+        # path the instance teardown never touches.
+        vol_id, vol_mount = spec.get("volume_id"), spec.get("volume_mount")
+        if vol_id and vol_mount:
+            vpath = VOLUME_DIR / str(vol_id)
+            vpath.mkdir(parents=True, exist_ok=True)
+            args += ["-v", f"{vpath.resolve()}:{vol_mount}"]
 
         # GPU pinning: the container sees only the indices allocated to it.
         if gpu_idxs and self.gpu_passthrough:

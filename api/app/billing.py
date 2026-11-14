@@ -12,7 +12,7 @@ demo asserts that sum, so the split must be exact rather than merely close.
 import datetime as dt
 from decimal import ROUND_HALF_UP, Decimal
 
-from .models import Instance, Ledger, Machine, User
+from .models import Instance, Ledger, Machine, User, Volume
 
 TAKE_RATE = Decimal("0.20")  # platform commission on host earnings
 CENT = Decimal("0.01")
@@ -156,6 +156,56 @@ def meter_instance(db, inst: Instance, now=None) -> dict:
     return charges
 
 
+def meter_volume(db, vol: Volume, now=None) -> Decimal:
+    """Bill a volume for the interval since it was last metered.
+
+    Volumes are billed whether or not anything has them mounted — that is the
+    point of paying for persistence. Unlike an instance there is nothing to stop
+    when credit runs out, so the balance is allowed to clip to zero and the
+    shortfall is written off rather than accruing a debt we cannot collect.
+    """
+    now = now or _now()
+    last = _aware(vol.last_billed_at) or _aware(vol.created_at)
+    elapsed = Decimal(str(max(0.0, (now - last).total_seconds())))
+    if elapsed <= 0 or not vol.live:
+        return Decimal(0)
+
+    hours = elapsed / Decimal(3600)
+    amount = q(
+        Decimal(vol.storage_cost_locked)
+        * Decimal(str(vol.size_gb))
+        * (hours / HOURS_PER_MONTH)
+    )
+
+    owner = db.get(User, vol.owner_id)
+    machine = db.get(Machine, vol.machine_id)
+    budget = Decimal(owner.credit)
+    if amount > budget:
+        amount = q(budget)
+    if amount <= 0:
+        vol.last_billed_at = now
+        return Decimal(0)
+
+    host_share = q(amount * (Decimal(1) - TAKE_RATE))
+    platform_share = amount - host_share
+    db.add_all(
+        [
+            Ledger(user_id=owner.id, instance_id=None, party="renter",
+                   kind="storage", amount=-amount, note=f"volume {vol.id}"),
+            Ledger(user_id=machine.host_id, instance_id=None, party="host",
+                   kind="storage", amount=host_share, note=f"volume {vol.id}"),
+            Ledger(user_id=None, instance_id=None, party="platform",
+                   kind="storage", amount=platform_share, note=f"volume {vol.id}"),
+        ]
+    )
+    owner.credit = q(Decimal(owner.credit) - amount)
+    host = db.get(User, machine.host_id)
+    host.earnings = q(Decimal(host.earnings) + host_share)
+    vol.cost_accrued = q(Decimal(vol.cost_accrued) + amount)
+    vol.last_billed_at = now
+    return amount
+
+
 def meter_all(db, now=None) -> dict:
     """One metering sweep across every live instance."""
     now = now or _now()
@@ -169,6 +219,10 @@ def meter_all(db, now=None) -> dict:
         c = meter_instance(db, inst, now=now)
         for k in totals:
             totals[k] += c.get(k, Decimal(0))
+
+    for vol in db.query(Volume).filter(Volume.deleted_at.is_(None)).all():
+        totals["storage"] += meter_volume(db, vol, now=now)
+
     db.commit()
     return totals
 

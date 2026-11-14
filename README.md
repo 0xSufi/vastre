@@ -11,7 +11,7 @@ nothing stubbed on the critical path.
 make venv          # python deps
 make up            # postgres + control plane + console, from clean
 make demo          # the eight steps of a rental, unattended
-make test          # 55 tests
+make test          # 63 tests
 make gpu-check     # rent a GPU offer, prove the container sees that GPU
 ```
 
@@ -251,9 +251,23 @@ capacity returns. `make preempt-check` proves it end to end:
     winner  instance 19   123 rows  sum +0.00000000  balanced
 ```
 
+## Volumes
+
+Storage that outlives the instance that mounted it. Volumes are machine-local,
+as the real product's are: the bytes sit on one host's disk, so a volume can
+only attach to instances on that machine. Making them portable would mean a
+network filesystem and a different performance story.
+
+They bill independently of any instance — that is what you are paying for — at a
+rate locked when the volume is created, so a host cannot reprice storage you
+already committed to. Deleting one is refused while an instance still mounts it.
+
+Verified on the RTX 3090: wrote `/workspace/data.txt`, destroyed the instance
+entirely, rented a fresh one, mounted the same volume, and read the file back.
+
 ## Not built
 
-Reserved pre-pay, volumes and cloud sync,
+Reserved pre-pay, cloud sync,
 serverless autoscaling, VMs, clusters and overlay networks, teams and RBAC, 2FA,
 real payouts, SOC 2. These are roughly half the effort of the full product and
 were deliberately cut to reach a working loop.

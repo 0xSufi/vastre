@@ -235,6 +235,8 @@ class Instance(Base):
     # Public keys copied in at rental/attach time. The agent writes these to
     # authorized_keys inside the container.
     ssh_keys = Column(JSON, default=list)
+    volume_id = Column(Integer, ForeignKey("volumes.id"))
+    volume_mount = Column(String(255))
 
     # Interruptible rentals hold their GPUs only while nobody outbids them and
     # no on-demand renter wants the capacity.
@@ -311,6 +313,35 @@ class Instance(Base):
     def bills_storage(self) -> bool:
         """Storage bills while the instance exists, running or not."""
         return self.destroyed_at is None
+
+
+class Volume(Base):
+    """Persistent storage that outlives the instance that mounted it.
+
+    Volumes are machine-local, like the real product's: the bytes live on one
+    host's disk, so a volume can only be attached to instances on that machine.
+    Making them portable would mean a network filesystem and a different
+    performance story entirely.
+    """
+
+    __tablename__ = "volumes"
+
+    id = Column(Integer, primary_key=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    machine_id = Column(Integer, ForeignKey("machines.id"), nullable=False)
+    name = Column(String(128))
+    size_gb = Column(Float, nullable=False, default=10.0)
+    # Locked when the volume is created, like a rental contract: the host cannot
+    # reprice storage you have already committed to.
+    storage_cost_locked = Column(MONEY, nullable=False, default=0)
+    cost_accrued = Column(MONEY, nullable=False, default=0)
+    last_billed_at = Column(DateTime(timezone=True))
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+    deleted_at = Column(DateTime(timezone=True))
+
+    @property
+    def live(self) -> bool:
+        return self.deleted_at is None
 
 
 class Ledger(Base):

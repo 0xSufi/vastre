@@ -200,6 +200,8 @@ def heartbeat(
                 "onstart": inst.onstart,
                 "label": inst.label,
                 "ssh_keys": inst.ssh_keys or [],
+                "volume_id": inst.volume_id,
+                "volume_mount": inst.volume_mount,
                 "launch_mode": (inst.env or {}).get("VASTRE_LAUNCH_MODE", "entrypoint"),
             }
         )
