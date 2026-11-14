@@ -83,6 +83,12 @@ export const api = {
   listMachine: (id, payload) => req("PUT", `/api/v0/machines/${id}/asks/`, payload),
   unlistMachine: (id) => req("DELETE", `/api/v0/machines/${id}/asks/`),
   billing: () => req("GET", "/api/v0/billing/"),
+  cryptoAssets: () => req("GET", "/api/v0/crypto/assets/"),
+  createCryptoInvoice: (payload) =>
+    req("POST", "/api/v0/users/current/payment-crypto/", payload),
+  cryptoInvoice: (id) => req("GET", `/api/v0/users/current/payment-crypto/${id}/`),
+  cancelCryptoInvoice: (id) =>
+    req("DELETE", `/api/v0/users/current/payment-crypto/${id}/`),
 };
 
 export const usd = (v, places = 4) =>

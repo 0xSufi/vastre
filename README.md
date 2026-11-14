@@ -11,7 +11,7 @@ nothing stubbed on the critical path.
 make venv          # python deps
 make up            # postgres + control plane + console, from clean
 make demo          # the eight steps of a rental, unattended
-make test          # 96 tests
+make test          # 121 tests
 make ssh-check     # rent an ssh template and actually log in
 make preempt-check # outbid a running instance; ledgers must still balance
 make gpu-check     # rent a GPU offer, prove the container sees that GPU

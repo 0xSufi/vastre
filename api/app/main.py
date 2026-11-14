@@ -13,6 +13,7 @@ from .models import User
 from .routes import client, daemon, host
 
 METER_INTERVAL = float(os.environ.get("METER_INTERVAL", "1.0"))
+INVOICE_INTERVAL = float(os.environ.get("INVOICE_INTERVAL", "5.0"))
 
 app = FastAPI(title="vast-re", version="0.1.0")
 app.add_middleware(
@@ -45,6 +46,42 @@ async def _meter_loop():
         await asyncio.sleep(METER_INTERVAL)
 
 
+async def _invoice_loop():
+    """Settle open crypto invoices even when nobody is watching.
+
+    A user who closes the tab after sending funds must still get their credit,
+    so confirmation cannot depend on the browser polling. Runs on its own
+    cadence because invoices move on chain time, not per-second billing time.
+    """
+    from .models import CryptoInvoice
+    from .routes.client import settle
+
+    while True:
+        try:
+            db = SessionLocal()
+            try:
+                open_invoices = (
+                    db.query(CryptoInvoice)
+                    .filter(
+                        CryptoInvoice.credited_at.is_(None),
+                        CryptoInvoice.status.notin_(("expired", "cancelled")),
+                    )
+                    .all()
+                )
+                for inv in open_invoices:
+                    if settle(db, inv):
+                        print(
+                            f"[credits] +${inv.amount_usd} from {inv.id} "
+                            f"({inv.asset}/{inv.network})",
+                            flush=True,
+                        )
+            finally:
+                db.close()
+        except Exception as e:
+            print(f"[invoices] error: {e}", flush=True)
+        await asyncio.sleep(INVOICE_INTERVAL)
+
+
 @app.on_event("startup")
 async def startup():
     Base.metadata.create_all(engine)
@@ -61,15 +98,17 @@ async def startup():
     finally:
         db.close()
     app.state.meter_task = asyncio.create_task(_meter_loop())
+    app.state.invoice_task = asyncio.create_task(_invoice_loop())
 
 
 @app.on_event("shutdown")
 async def shutdown():
-    task = getattr(app.state, "meter_task", None)
-    if task:
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+    for name in ("meter_task", "invoice_task"):
+        task = getattr(app.state, name, None)
+        if task:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
 
 @app.get("/healthz")

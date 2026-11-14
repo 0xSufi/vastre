@@ -422,6 +422,61 @@ class Volume(Base):
         return self.deleted_at is None
 
 
+class CryptoInvoice(Base):
+    """A request to pay. Never, on its own, evidence that payment happened.
+
+    `credited_at` is the idempotency latch: the poller may see a provider
+    report "paid" many times, and a webhook may be retried, but credit is
+    applied exactly once because the row is only ever credited when this is
+    null.
+    """
+
+    __tablename__ = "crypto_invoices"
+
+    id = Column(String(40), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    asset = Column(String(8), nullable=False)
+    network = Column(String(24), nullable=False)
+
+    amount_usd = Column(MONEY, nullable=False)
+    # Amount to send, in the asset's own units, already rate-converted and
+    # rounded up. Stored as text: it is a quoted string a wallet must match.
+    amount_asset = Column(String(40), nullable=False)
+    rate_usd = Column(MONEY, nullable=False)
+    rate_source = Column(String(40))
+
+    address = Column(String(120), nullable=False)
+    uri = Column(Text, nullable=False)
+
+    status = Column(String(16), nullable=False, default="pending")
+    confirmations = Column(Integer, nullable=False, default=0)
+    required_confirmations = Column(Integer, nullable=False, default=1)
+    txid = Column(String(80))
+    received_amount = Column(String(40))
+
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    credited_at = Column(DateTime(timezone=True))
+
+    @property
+    def expired(self) -> bool:
+        exp = self.expires_at
+        if exp is None:
+            return False
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=dt.timezone.utc)
+        return _now() > exp
+
+    @property
+    def seconds_remaining(self) -> int:
+        exp = self.expires_at
+        if exp is None:
+            return 0
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=dt.timezone.utc)
+        return max(0, int((exp - _now()).total_seconds()))
+
+
 class Ledger(Base):
     """Double-entry-ish audit trail. Every metering tick writes matching rows.
 

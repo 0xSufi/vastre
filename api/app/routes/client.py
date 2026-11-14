@@ -6,10 +6,10 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from .. import billing, scheduler, search
+from .. import billing, crypto, scheduler, search
 from ..auth import current_user
 from ..db import get_db
-from ..models import ApiKey, Instance, Ledger, Machine, ROLE_RANK, ROLES, SSHKey, Team, TeamMember, Template, User, Volume
+from ..models import ApiKey, CryptoInvoice, Instance, Ledger, Machine, ROLE_RANK, ROLES, SSHKey, Team, TeamMember, Template, User, Volume
 
 router = APIRouter(prefix="/api/v0", tags=["client"])
 
@@ -52,6 +52,168 @@ def add_credit(
     )
     db.commit()
     return {"success": True, "added": float(amount), "credit": _f(user.credit)}
+
+
+# ------------------------------------------------------------ crypto top-up --
+PROVIDER = crypto.MockProvider()
+
+
+def invoice_json(inv: CryptoInvoice) -> dict:
+    return {
+        "id": inv.id,
+        "asset": inv.asset,
+        "network": inv.network,
+        "amount_usd": _f(inv.amount_usd),
+        "amount_asset": inv.amount_asset,
+        "rate_usd": _f(inv.rate_usd),
+        "rate_source": inv.rate_source,
+        "address": inv.address,
+        "uri": inv.uri,
+        "status": inv.status,
+        "confirmations": inv.confirmations,
+        "required_confirmations": inv.required_confirmations,
+        "txid": inv.txid,
+        "credited": inv.credited_at is not None,
+        "expires_at": inv.expires_at.isoformat() if inv.expires_at else None,
+        "seconds_remaining": inv.seconds_remaining,
+    }
+
+
+def settle(db, inv: CryptoInvoice) -> bool:
+    """Advance an invoice and apply credit if the provider confirmed it.
+
+    This is the ONLY path that mints credit, and it is idempotent twice over:
+    the provider reports a terminal state repeatedly, and `credited_at` means
+    a second attempt is a no-op. A client can ask for an invoice; it can never
+    assert that one was paid.
+    """
+    PROVIDER.advance(inv, _now())
+    if inv.status != "paid" or inv.credited_at is not None:
+        db.commit()
+        return False
+
+    user = db.get(User, inv.user_id)
+    amount = billing.q(Decimal(inv.amount_usd))
+    user.credit = billing.q(Decimal(user.credit) + amount)
+    inv.credited_at = _now()
+    db.add(
+        Ledger(
+            user_id=user.id,
+            instance_id=None,
+            party="renter",
+            kind="topup",
+            amount=amount,
+            note=f"crypto {inv.amount_asset} {inv.asset} on {inv.network} ({inv.id})",
+        )
+    )
+    db.commit()
+    return True
+
+
+@router.get("/crypto/assets/")
+def crypto_assets():
+    """Asset catalogue. Pick an asset, then a network underneath it."""
+    return {
+        "success": True,
+        "assets": crypto.ASSETS,
+        "rates": {k: float(v) for k, v in crypto.STATIC_RATES.items()},
+        "rates_as_of": crypto.STATIC_RATES_AS_OF,
+        "rates_are_live": False,
+        "note": (
+            "Rates are a static table, not a live feed. A real deployment must "
+            "plug in a live source: a stale quote loses money on a volatile rail."
+        ),
+    }
+
+
+class CryptoInvoiceIn(BaseModel):
+    amount_usd: float = Field(gt=0, le=100000)
+    asset: str
+    network: str
+
+
+@router.post("/users/current/payment-crypto/")
+def create_crypto_invoice(
+    body: CryptoInvoiceIn,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    asset = crypto.find_asset(body.asset)
+    if asset is None:
+        raise HTTPException(400, f"unknown asset {body.asset!r}")
+    net = crypto.find_network(asset, body.network)
+    if net is None:
+        raise HTTPException(
+            400,
+            f"{body.asset} is not available on {body.network!r}; "
+            f"try one of {', '.join(n['id'] for n in asset['networks'])}",
+        )
+
+    rate = crypto.usd_per_unit(body.asset)
+    usd = Decimal(str(body.amount_usd))
+    amount_asset = crypto.quote_amount(usd, rate, body.asset)
+    iid = crypto.new_invoice_id()
+    address = crypto.mock_address(body.asset, body.network, iid)
+
+    inv = CryptoInvoice(
+        id=iid,
+        user_id=user.id,
+        asset=body.asset,
+        network=body.network,
+        amount_usd=usd,
+        amount_asset=amount_asset,
+        rate_usd=rate,
+        rate_source=f"static({crypto.STATIC_RATES_AS_OF})",
+        address=address,
+        uri=crypto.payment_uri(body.asset, body.network, address, amount_asset),
+        status="pending",
+        required_confirmations=net["confirmations"],
+        expires_at=_now() + dt.timedelta(minutes=crypto.INVOICE_TTL_MINUTES),
+    )
+    db.add(inv)
+    db.commit()
+    db.refresh(inv)
+    return {"success": True, "invoice": invoice_json(inv), "network": net}
+
+
+@router.get("/users/current/payment-crypto/")
+def list_crypto_invoices(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    rows = (
+        db.query(CryptoInvoice)
+        .filter(CryptoInvoice.user_id == user.id)
+        .order_by(CryptoInvoice.created_at.desc())
+        .limit(25)
+        .all()
+    )
+    for inv in rows:
+        settle(db, inv)
+    return {"success": True, "invoices": [invoice_json(i) for i in rows]}
+
+
+@router.get("/users/current/payment-crypto/{invoice_id}/")
+def show_crypto_invoice(
+    invoice_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)
+):
+    inv = db.get(CryptoInvoice, invoice_id)
+    if inv is None or inv.user_id != user.id:
+        raise HTTPException(404, "no such invoice")
+    settle(db, inv)
+    db.refresh(inv)
+    return {"success": True, "invoice": invoice_json(inv), "credit": _f(user.credit)}
+
+
+@router.delete("/users/current/payment-crypto/{invoice_id}/")
+def cancel_crypto_invoice(
+    invoice_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)
+):
+    inv = db.get(CryptoInvoice, invoice_id)
+    if inv is None or inv.user_id != user.id:
+        raise HTTPException(404, "no such invoice")
+    if inv.status == "paid":
+        raise HTTPException(409, "already paid; it cannot be cancelled")
+    inv.status = "cancelled"
+    db.commit()
+    return {"success": True, "cancelled": invoice_id}
 
 
 # -------------------------------------------------------------- api keys --

@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { api, usd } from "../lib/api.js";
 import { usePoll, useAccount } from "../lib/account.jsx";
+import CryptoTopUp from "./CryptoTopUp.jsx";
 
 export default function BillingPage() {
   const [amount, setAmount] = useState("25.00");
@@ -29,15 +30,18 @@ export default function BillingPage() {
         <div className="stat"><div className="l">Host earnings</div><div className="v">{usd(data?.earnings, 6)}</div></div>
       </div>
 
+      <h2>Card top-up</h2>
       <div className="card">
         <div className="row">
           <div className="field">
-            <label>Add credit (Stripe test mode)</label>
+            <label>Amount (Stripe test mode)</label>
             <input value={amount} onChange={(e) => setAmount(e.target.value)} style={{ width: 140 }} />
           </div>
           <button onClick={topUp}>Add credit</button>
         </div>
       </div>
+
+      <CryptoTopUp />
 
       <h2>Ledger</h2>
       <div className="card scroll">
