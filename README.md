@@ -49,14 +49,19 @@ balance.
 2. **Agent reports hardware.** Real `nvidia-smi`, real CPU/RAM/disk, plus a probe
    of whether Docker can actually pass a GPU through. Verification scores it.
 3. **Host prices it.** The machine becomes a listed offer.
-4. **Renter searches.** Offers are synthesised from spare capacity, ranked by
-   DLPerf per dollar.
-5. **Renter rents.** Contract terms are locked at rental time and never re-read.
+4. **Renter picks a template.** A template is the stack: image, launch mode
+   (Jupyter / SSH / Entrypoint), ports, env, on-start script — and search
+   filters, so an image needing 16 GB of VRAM never shows a 6 GB card.
+5. **Renter searches and rents.** Offers are synthesised from spare capacity,
+   ranked by DLPerf per dollar. Contract terms lock at rental time.
 6. **Agent launches.** Container with pinned GPU indices, a disk quota, and every
    requested port mapped to a random external port on the host's shared IP.
 7. **Meter bills.** Per-second compute + storage + bandwidth against prepaid
    credit, with a hard stop at zero.
-8. **Destroy settles.** Final partial second is billed, capacity is released.
+8. **Renter connects.** `GET /instances/{id}/connect/` returns the `ssh` command
+   to paste (with a port tunnel pre-baked) and the URLs to click. A port table
+   is not a connection.
+9. **Destroy settles.** Final partial second is billed, capacity is released.
 
 The control plane never connects *into* a host. Hosts are behind NAT and are not
 trusted, so every interaction is initiated by the agent: each heartbeat carries
@@ -164,6 +169,10 @@ Register a remote fleet with `make fleet FLEET_HOSTS="spark server"`.
 - **Bandwidth metering reads `docker stats`,** which is coarse and container-
   scoped rather than billed at the network edge.
 - **`/api/v0/users/` is open signup** with no auth, for demo convenience.
+- **SSH is advertised but not provisioned.** `connect/` emits the right command
+  for templates in ssh/jupyter mode, but no sshd is installed into the container
+  and no public key is injected, so it will not authenticate yet. Browser apps
+  over mapped ports do work. See `docs/vast-ux-notes.md`.
 
 ## Not built
 

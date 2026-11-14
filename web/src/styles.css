@@ -183,3 +183,55 @@ label { display: block; font-size: 11px; color: var(--ink-3); margin-bottom: 4px
 .setup-banner a { color: #ffdb8a; font-weight: 650; text-decoration: underline; }
 .balance-off { color: var(--warn); text-decoration: none; }
 .balance-off:hover { text-decoration: none; filter: brightness(1.15); }
+
+/* ---- template picker ---- */
+.template-slot { border-color: var(--accent); }
+.template-slot.chosen { border-color: var(--ok); }
+.tslot-head { display: flex; justify-content: space-between; align-items: center; }
+.tslot-label { font-size: 10.5px; letter-spacing: .09em; text-transform: uppercase; color: var(--ink-3); }
+.tslot-name { font-size: 17px; font-weight: 650; margin-top: 6px; }
+.tslot-desc { color: var(--ink-2); font-size: 13px; margin-top: 2px; }
+.tslot-meta { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
+.tslot-image, .tcard-image {
+  display: block; margin-top: 10px; font-family: var(--mono);
+  font-size: 11.5px; color: var(--ink-3); word-break: break-all;
+}
+.tslot-filter { margin-top: 8px; font-size: 12px; color: var(--warn); font-family: var(--mono); }
+
+.tgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); gap: 12px; }
+.tcard {
+  text-align: left; background: var(--panel-2); border: 1px solid var(--line);
+  border-radius: 9px; padding: 14px; cursor: pointer; color: var(--ink);
+  font-family: inherit; font-weight: 400; display: flex; flex-direction: column; gap: 2px;
+}
+.tcard:hover { border-color: var(--accent); filter: none; }
+.tcard-top { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+.tcard-name { font-size: 15px; font-weight: 650; }
+.tcard-desc { font-size: 12.5px; color: var(--ink-2); }
+.tcard-mode { font-size: 11.5px; color: var(--ink-3); margin-top: 6px; }
+
+.mode-jupyter { background: rgba(110,168,254,.16); color: var(--accent); }
+.mode-ssh { background: rgba(76,199,154,.16); color: var(--ok); }
+.mode-entrypoint { background: rgba(224,179,65,.16); color: var(--warn); }
+
+/* ---- connect panel ---- */
+.connect-label { font-size: 10.5px; letter-spacing: .09em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 8px; }
+.connect-row { display: flex; gap: 10px; align-items: center; }
+.connect-cmd {
+  flex: 1; background: var(--bg); border: 1px solid var(--line); border-radius: 7px;
+  padding: 9px 11px; font-family: var(--mono); font-size: 12.5px;
+  overflow-x: auto; white-space: nowrap; color: var(--ink);
+}
+.copy { flex: none; }
+.applist { display: flex; flex-direction: column; gap: 8px; }
+.approw {
+  display: flex; justify-content: space-between; align-items: center;
+  background: var(--panel-2); border: 1px solid var(--line);
+  border-radius: 8px; padding: 10px 12px;
+}
+.approw-actions { display: flex; gap: 8px; align-items: center; }
+.appname { font-weight: 600; font-size: 13.5px; }
+.appport { font-family: var(--mono); font-size: 11.5px; color: var(--ink-3); margin-top: 2px; }
+a.btn { display: inline-block; text-decoration: none; text-align: center; }
+a.btn:hover { text-decoration: none; }
+.warn-note { background: rgba(224,179,65,.10); border-color: rgba(224,179,65,.4); color: #ffdb8a; }

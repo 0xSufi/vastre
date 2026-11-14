@@ -96,8 +96,12 @@ def list_templates(db: Session = Depends(get_db)):
                 "onstart": t.onstart,
                 "ports": t.ports or [],
                 "env": t.env or {},
+                "description": t.description,
+                "launch_mode": t.launch_mode,
                 "use_ssh": t.use_ssh,
                 "use_jupyter": t.use_jupyter,
+                "extra_filters": t.extra_filters or {},
+                "recommended": t.recommended,
                 "recommended_disk_gb": t.recommended_disk_gb,
             }
             for t in rows
@@ -195,6 +199,8 @@ def create_instance(
 
     env = dict(template.env or {}) if template else {}
     env.update(body.env or {})
+    if template:
+        env.setdefault("VASTRE_LAUNCH_MODE", template.launch_mode)
 
     # Allocate specific GPU indices so the agent can pin them.
     taken = {
@@ -300,6 +306,74 @@ def destroy_instance(
 
 
 # ------------------------------------------------------------------ billing --
+@router.get("/instances/{instance_id}/connect/")
+def connect_info(
+    instance_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)
+):
+    """Everything needed to actually get into a running instance.
+
+    A port table is not a connection. This returns the command to paste and the
+    URLs to click, which is the difference between an instance a renter can use
+    and one they can only look at.
+    """
+    inst = _owned(db, instance_id, user)
+    machine = db.get(Machine, inst.machine_id)
+    port_map = inst.port_map or {}
+    host = inst.ssh_host or machine.public_ipaddr
+
+    apps = []
+    for internal, external in sorted(port_map.items()):
+        port = internal.split("/")[0]
+        if port == "22":
+            continue
+        label = {
+            "8080": "Jupyter",
+            "6006": "TensorBoard",
+            "1111": "Instance Portal",
+            "8000": "vLLM (OpenAI API)",
+            "11434": "Ollama API",
+        }.get(port, f"Port {port}")
+        apps.append(
+            {
+                "name": label,
+                "internal_port": internal,
+                "external_port": external,
+                "url": f"http://{host}:{external}",
+            }
+        )
+
+    ssh_port = inst.ssh_port
+    ssh_command = None
+    ssh_with_tunnel = None
+    if ssh_port:
+        ssh_command = f"ssh -p {ssh_port} root@{host}"
+        # Pre-bake a tunnel for the first web app so it works on connect, the
+        # way Vast.ai's "Proxy SSH Connect" string does.
+        web = next((a for a in apps if a["internal_port"].endswith("/tcp")), None)
+        if web:
+            wp = web["internal_port"].split("/")[0]
+            ssh_with_tunnel = f"{ssh_command} -L {wp}:localhost:{wp}"
+
+    ready = inst.actual_status == "running"
+    return {
+        "success": True,
+        "instance_id": inst.id,
+        "status": inst.actual_status,
+        "ready": ready,
+        "launch_mode": (inst.env or {}).get("VASTRE_LAUNCH_MODE", "entrypoint"),
+        "host": host,
+        "ssh_port": ssh_port,
+        "ssh_command": ssh_command,
+        "ssh_command_with_tunnel": ssh_with_tunnel,
+        "apps": apps,
+        "note": (
+            None
+            if ready
+            else "The instance is not running yet; ports appear once the agent starts it."
+        ),
+    }
+
+
 @router.get("/instances/{instance_id}/charges/")
 def instance_charges(
     instance_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)

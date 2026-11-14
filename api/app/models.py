@@ -129,19 +129,43 @@ class Machine(Base):
         return max(0, self.num_gpus - self.gpus_rented())
 
 
+# How a renter gets into the instance. This is a first-class choice on Vast.ai,
+# not a pair of checkboxes, because it decides what the container runs as PID 1
+# and which ports have to be open before the rental is useful.
+LAUNCH_MODES = ("jupyter", "ssh", "entrypoint")
+
+
 class Template(Base):
+    """A saved stack: what to run, how to reach it, and where it can run.
+
+    Templates also narrow the machine search (`extra_filters`) — an arm64-only
+    image should never be offered an amd64 host.
+    """
+
     __tablename__ = "templates"
 
     id = Column(Integer, primary_key=True)
     name = Column(String(128), nullable=False)
+    description = Column(String(255))
     image = Column(String(255), nullable=False)
     onstart = Column(Text)
     ports = Column(JSON, default=list)  # ["8080/tcp", ...]
     env = Column(JSON, default=dict)
-    use_ssh = Column(Boolean, default=True)
-    use_jupyter = Column(Boolean, default=False)
+    launch_mode = Column(String(16), nullable=False, default="ssh")
     recommended_disk_gb = Column(Float, default=10.0)
+    # Search predicates in the same grammar as offer search, applied on top of
+    # whatever the renter typed.
+    extra_filters = Column(JSON, default=dict)
+    recommended = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+
+    @property
+    def use_ssh(self) -> bool:
+        return self.launch_mode in ("ssh", "jupyter")
+
+    @property
+    def use_jupyter(self) -> bool:
+        return self.launch_mode == "jupyter"
 
 
 # Instance lifecycle, mirroring the states the real API exposes.

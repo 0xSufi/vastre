@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, usd } from "../lib/api.js";
 import { usePoll, useAccount } from "../lib/account.jsx";
+import TemplatePicker from "./TemplatePicker.jsx";
 
 const EMPTY = { gpu_name: "", min_vram: "", max_price: "", verified: true };
 
@@ -9,6 +10,7 @@ export default function SearchPage() {
   const [filters, setFilters] = useState(EMPTY);
   const [applied, setApplied] = useState(EMPTY);
   const [renting, setRenting] = useState(null);
+  const [template, setTemplate] = useState(null);
   const [error, setError] = useState(null);
   const nav = useNavigate();
   const { refresh } = useAccount();
@@ -18,27 +20,33 @@ export default function SearchPage() {
   if (applied.min_vram) query.gpu_ram = { gte: Number(applied.min_vram) };
   if (applied.max_price) query.dph_total = { lte: Number(applied.max_price) };
   if (applied.verified) query.verified = { eq: true };
+  // A template constrains which machines can run it at all.
+  Object.assign(query, template?.extra_filters || {});
+
+  const { data: tData } = usePoll(() => api.templates(), 0, []);
+  const templates = tData?.templates || [];
 
   const { data, error: loadError, reload } = usePoll(
     () => api.offers(query),
     5000,
-    [JSON.stringify(applied)]
+    [JSON.stringify(applied), JSON.stringify(template?.extra_filters || {}), template?.id]
   );
   const offers = data?.offers || [];
 
   async function rent(offer) {
+    if (!template) {
+      setError("Choose a template first — it decides what actually runs.");
+      return;
+    }
     setRenting(offer.id);
     setError(null);
     try {
       const res = await api.createInstance({
         machine_id: offer.machine_id,
         num_gpus: offer.num_gpus,
-        image: "python:3.11-alpine",
-        disk_gb: 10,
-        ports: ["8080/tcp"],
-        ssh: false,
-        onstart: "echo rented > /index.html && cd / && python -m http.server 8080",
-        label: `${offer.gpu_name} x${offer.num_gpus}`,
+        template_id: template.id,
+        disk_gb: template.recommended_disk_gb,
+        label: `${template.name} on ${offer.gpu_name}`,
       });
       await refresh();
       nav(`/instances/${res.new_contract}`);
@@ -58,6 +66,13 @@ export default function SearchPage() {
       </p>
 
       {(error || loadError) && <div className="err">{error || loadError}</div>}
+
+      <TemplatePicker
+        templates={templates}
+        selected={template}
+        onSelect={setTemplate}
+        onClear={() => setTemplate(null)}
+      />
 
       <div className="card">
         <div className="row">
@@ -140,8 +155,13 @@ export default function SearchPage() {
                   </span>
                 </td>
                 <td className="num">
-                  <button className="sm" disabled={renting === o.id} onClick={() => rent(o)}>
-                    {renting === o.id ? "renting..." : "Rent"}
+                  <button
+                    className="sm"
+                    disabled={renting === o.id || !template}
+                    title={template ? "" : "Choose a template first"}
+                    onClick={() => rent(o)}
+                  >
+                    {renting === o.id ? "renting…" : "Rent"}
                   </button>
                 </td>
               </tr>

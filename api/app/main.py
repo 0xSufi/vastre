@@ -48,6 +48,18 @@ async def _meter_loop():
 @app.on_event("startup")
 async def startup():
     Base.metadata.create_all(engine)
+    # Seed the built-in stacks so a fresh install has something to rent.
+    db = SessionLocal()
+    try:
+        from .templates_seed import seed
+
+        n = seed(db)
+        if n:
+            print(f"[startup] seeded {n} templates", flush=True)
+    except Exception as e:
+        print(f"[startup] template seed failed: {e}", flush=True)
+    finally:
+        db.close()
     app.state.meter_task = asyncio.create_task(_meter_loop())
 
 

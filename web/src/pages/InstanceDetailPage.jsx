@@ -3,6 +3,7 @@ import { useParams, Link } from "react-router-dom";
 import { api, usd } from "../lib/api.js";
 import { usePoll } from "../lib/account.jsx";
 import { StatusPill } from "./InstancesPage.jsx";
+import ConnectPanel from "./ConnectPanel.jsx";
 
 export default function InstanceDetailPage() {
   const { id } = useParams();
@@ -45,20 +46,8 @@ export default function InstanceDetailPage() {
         </div>
       </div>
 
-      <h2>Ports</h2>
-      <div className="card scroll">
-        <table>
-          <thead><tr><th>Internal</th><th>External</th><th>Reachable at</th></tr></thead>
-          <tbody>
-            {Object.entries(inst.port_map || {}).map(([k, v]) => (
-              <tr key={k}><td>{k}</td><td>{v}</td><td>{inst.ssh_host}:{v}</td></tr>
-            ))}
-          </tbody>
-        </table>
-        {!Object.keys(inst.port_map || {}).length && (
-          <div className="empty">No ports mapped yet. The agent assigns them at launch.</div>
-        )}
-      </div>
+      <h2>Connect</h2>
+      <ConnectPanel instanceId={inst.id} />
 
       <h2>Ledger</h2>
       <div className="card">

@@ -66,6 +66,9 @@ export default function InstancesPage() {
                   ))}
                 </td>
                 <td className="num">
+                  <Link className="btn sm" to={`/instances/${i.id}`}>
+                    {i.actual_status === "running" ? "Connect" : "Details"}
+                  </Link>{" "}
                   {i.intended_status === "running" ? (
                     <button className="sm ghost" disabled={busy === i.id}
                       onClick={() => act(i.id, () => api.manage(i.id, "stopped"))}>Stop</button>
