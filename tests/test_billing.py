@@ -156,3 +156,13 @@ def test_topup_is_recorded_in_ledger(db):
     assert Decimal(renter.credit) == Decimal("25.00000000")
     rows = db.query(Ledger).filter(Ledger.kind == "topup").all()
     assert len(rows) == 1 and Decimal(rows[0].amount) == Decimal("25.00000000")
+
+
+def test_exited_instance_bills_storage_but_not_compute(db):
+    """A finished job stops the compute meter; its disk still costs until destroyed."""
+    host, renter, inst = make_rental(db, storage="7.30", disk=100.0)
+    inst.actual_status = "exited"
+    later = inst.last_billed_at + dt.timedelta(seconds=3600)
+    charges = billing.meter_instance(db, inst, now=later)
+    assert charges["compute"] == Decimal(0)
+    assert charges["storage"] == Decimal("1.00000000")

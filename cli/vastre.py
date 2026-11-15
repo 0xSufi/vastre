@@ -115,6 +115,7 @@ def create_instance(args):
         "num_gpus": args.num_gpus,
         "image": args.image,
         "disk_gb": args.disk,
+        "ram_gb": args.ram,
         "onstart": args.onstart,
         "label": args.label,
         "ssh": not args.no_ssh,
@@ -297,6 +298,7 @@ def build_parser():
     c.add_argument("--image", default=None)
     c.add_argument("--template-id", type=int, default=None)
     c.add_argument("--disk", type=float, default=10.0)
+    c.add_argument("--ram", type=float, default=None, help="host RAM ceiling in GB")
     c.add_argument("--onstart", default=None)
     c.add_argument("--label", default=None)
     c.add_argument("--env", action="append", help="KEY=VALUE")

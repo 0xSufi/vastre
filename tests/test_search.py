@@ -151,3 +151,13 @@ def test_string_field_filters(db):
 
 def test_limit_is_respected(db):
     assert len(search.search_offers(db, limit=2)) == 2
+
+
+def test_cpu_arch_filter_keeps_x86_images_off_arm_hosts(db):
+    db.add_machine(gpu_name="GB10", cpu_arch="arm64", geolocation="Lab, US")
+    amd = search.search_offers(db, {"cpu_arch": {"in": ["amd64"]}})
+    assert "GB10" not in names(amd)
+    assert "RTX 4090" in names(amd)
+    arm = search.search_offers(db, {"cpu_arch": "arm64"})
+    assert names(arm) == ["GB10"]
+    assert all(o["cpu_arch"] == "arm64" for o in arm)

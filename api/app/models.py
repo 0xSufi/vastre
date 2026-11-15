@@ -165,6 +165,9 @@ class Machine(Base):
     driver_version = Column(String(32))
     compute_cap = Column(Integer, default=0)
     cpu_name = Column(String(96))
+    # amd64 or arm64. An image built for one will not start on the other, so
+    # templates carry a cpu_arch filter the way Vast.ai's do.
+    cpu_arch = Column(String(16), default="amd64")
     cpu_cores = Column(Integer, default=0)
     cpu_ram_mb = Column(Integer, default=0)
     disk_name = Column(String(96))
@@ -277,6 +280,9 @@ class Instance(Base):
     gpu_idxs = Column(JSON, default=list)
     image = Column(String(255), nullable=False)
     disk_gb = Column(Float, nullable=False, default=10.0)
+    # Host RAM ceiling for the container, in GB. None means unlimited, which
+    # is how a single runaway tenant takes a shared host down with it.
+    ram_gb = Column(Float)
     onstart = Column(Text)
     env = Column(JSON, default=dict)
     label = Column(String(128))
@@ -297,6 +303,11 @@ class Instance(Base):
     logs_requested_at = Column(DateTime(timezone=True))
     logs_text = Column(Text)
     logs_at = Column(DateTime(timezone=True))
+    # Latest GPU sample from the host agent. NULL = never sampled, which is
+    # not the same as idle: an older agent or a simulated GPU reports nothing.
+    gpu_util_pct = Column(Float)
+    gpu_mem_mb = Column(Integer)
+    util_at = Column(DateTime(timezone=True))
     volume_id = Column(Integer, ForeignKey("volumes.id"))
     volume_mount = Column(String(255))
 
@@ -314,6 +325,10 @@ class Instance(Base):
     preempted = Column(Boolean, nullable=False, default=False)
 
     intended_status = Column(String(16), nullable=False, default="running")
+    # When the renter (or the scheduler, on resume) last asked for this to
+    # run. The agent compares it with a stopped container's exit time to tell
+    # "start it again" apart from "it finished; leave it and stop the meter".
+    start_requested_at = Column(DateTime(timezone=True), default=_now)
     actual_status = Column(String(16))
     status_msg = Column(Text)
 

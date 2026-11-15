@@ -246,6 +246,49 @@ Note the two `verified=False` rows: those hosts have healthy drivers but no
 NVIDIA Container Toolkit, so the control plane refuses to list them. That is the
 passthrough gate working, not a bug.
 
+## Batch jobs, memory limits, architecture
+
+Three things a rental needs before external workloads can be driven through
+it unattended:
+
+**A container that finishes stays finished.** The agent used to start any
+non-running container on every heartbeat, so a job that exited 0 was relaunched
+forever and billed the whole time. Now a container that stopped on its own is
+reported as `exited` with its exit code in `status_msg`, and compute stops
+billing (storage continues until destroy, as for a stopped instance). The agent
+still restarts a container that never ran, one the host rebooted out from
+under (its `FinishedAt` predates the boot), or one the renter asked to start
+after it stopped — the control plane stamps `start_requested_at` on create,
+start and resume, and sends it down as `start_after`.
+
+**`ram_gb`** on an instance becomes `docker run --memory`. Without it one
+tenant's runaway process takes every other rental on the host down with it;
+the OrthoRoute router has reached 79 GB RSS on a shared box.
+
+**`cpu_arch`** (`amd64` / `arm64`) is reported by the agent from
+`platform.machine()` and is a search field, so a template can say
+`{"cpu_arch": {"in": ["amd64"]}}` and never be scheduled onto the aarch64
+Spark, where an x86 image simply fails to start.
+
+The agent also measures free disk on Docker's data root rather than `/`. A
+host with a full 2 GB system disk and 4 TB behind `/data2/docker` was being
+refused verification while sitting on an empty array.
+
+### FieldForge through vastre
+
+A **FieldForge solver** template ships in the seed: multi-arch
+`nvidia/cuda:13.0.1-runtime-ubuntu24.04`, ssh mode, ports 22 and 9425 (the
+gpu-router), `FF_MOM_GPU=1`, and `cuda_max_good >= 13` so a CUDA 12.8 host is
+never offered to a `cupy-cuda13x` stack. Its `onstart` installs rsync and
+python and then idles, because kicad-web's bootstrap rsyncs the solver sources
+in and builds the venv on the instance.
+
+kicad-web's provisioner (`copilot/vast.mts`) rents from vastre instead of
+vast.ai when `GPU_MARKET=vastre`, with `VASTRE_SERVER` and `VASTRE_API_KEY`;
+the ssh/scp/rsync job contract, the tunnel to the router and the idle reaper
+are unchanged. Register the ssh key your agent actually holds with the renter
+account first — the container only accepts keys the account registered.
+
 ## What is faked, precisely
 
 - **Hardware probing falls back to a simulated profile** when no NVIDIA GPU is

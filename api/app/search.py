@@ -22,6 +22,7 @@ from .models import Machine
 FIELDS = {
     "gpu_name": ("machine", str),
     "gpu_arch": ("machine", str),
+    "cpu_arch": ("machine", str),
     "gpu_ram": ("machine", float),
     "num_gpus": ("slice", int),
     "dph_total": ("slice", float),
@@ -180,6 +181,7 @@ def offer_from(machine: Machine, n_gpus: int, disk_gb: float = 10.0) -> dict:
         "driver_version": machine.driver_version,
         "compute_cap": machine.compute_cap,
         "cpu_name": machine.cpu_name,
+        "cpu_arch": machine.cpu_arch or "amd64",
         "cpu_cores": machine.cpu_cores,
         "cpu_ram": machine.cpu_ram_mb,
         "disk_name": machine.disk_name,

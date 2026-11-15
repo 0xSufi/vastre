@@ -16,6 +16,7 @@ exercised on a laptop or in CI. Everything above nvidia-smi is the real path.
 import argparse
 import json
 import os
+import platform
 import random
 import shutil
 import socket
@@ -222,14 +223,19 @@ def _host_facts():
     except OSError:
         pass
 
+    # Rentals live wherever Docker keeps its data, which on a host with a
+    # small system disk is not the root filesystem. Measuring "/" on such a
+    # host under-reports by terabytes and gets the machine refused for
+    # verification while sitting on an empty array.
     try:
-        usage = shutil.disk_usage("/")
+        usage = shutil.disk_usage(_docker_root_dir())
         disk_gb = round(usage.free / 1e9, 1)
     except OSError:
         disk_gb = 0.0
 
     return {
         "cpu_name": cpu_name or "unknown",
+        "cpu_arch": _cpu_arch(),
         "cpu_cores": cpu_cores,
         "cpu_ram_mb": cpu_ram_mb,
         "disk_name": os.environ.get("DISK_NAME", "local"),
@@ -242,6 +248,80 @@ def _host_facts():
         "public_ipaddr": os.environ.get("PUBLIC_IP", _guess_ip()),
         "direct_port_count": PORT_RANGE_END - PORT_RANGE_START,
     }
+
+
+def gpu_samples() -> dict[int, tuple[float, int]]:
+    """{gpu index: (utilisation %, memory used MiB)} right now, or {} if unknown.
+
+    One nvidia-smi call per tick, attributed to instances by their pinned
+    indices. This is the only signal that tells a rental doing work from one
+    that is merely billing.
+    """
+    if not shutil.which("nvidia-smi"):
+        return {}
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=index,utilization.gpu,memory.used",
+             "--format=csv,noheader,nounits"],
+            text=True, timeout=15,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return {}
+    samples = {}
+    for line in out.strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 3:
+            continue
+        try:
+            samples[int(parts[0])] = (_num(parts[1], 0.0), int(_num(parts[2], 0)))
+        except ValueError:
+            continue
+    return samples
+
+
+def attribute_gpu(samples: dict, gpu_idxs) -> tuple[float | None, int | None]:
+    """Mean utilisation and summed memory over an instance's GPUs; None if unsampled."""
+    rows = [samples[i] for i in (gpu_idxs or []) if i in samples]
+    if not rows:
+        return None, None
+    return round(sum(r[0] for r in rows) / len(rows), 1), sum(r[1] for r in rows)
+
+
+def _cpu_arch() -> str:
+    """Docker's platform vocabulary for this CPU: amd64 or arm64."""
+    m = platform.machine().lower()
+    if m in ("x86_64", "amd64"):
+        return "amd64"
+    if m in ("aarch64", "arm64"):
+        return "arm64"
+    return m or "unknown"
+
+
+def _docker_root_dir() -> str:
+    """Where dockerd keeps images and container layers; "/" if unknown."""
+    try:
+        r = subprocess.run(
+            ["docker", "info", "--format", "{{.DockerRootDir}}"],
+            capture_output=True, text=True, timeout=15,
+        )
+        path = (r.stdout or "").strip()
+        if r.returncode == 0 and path and os.path.isdir(path):
+            return path
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "/"
+
+
+def _boot_time() -> float:
+    """Unix time the host last booted, from /proc/stat. 0.0 if unreadable."""
+    try:
+        with open("/proc/stat") as f:
+            for line in f:
+                if line.startswith("btime "):
+                    return float(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return 0.0
 
 
 def _guess_ip():
@@ -344,6 +424,12 @@ class Docker:
         if quota_gb:
             args += ["--storage-opt", f"size={int(quota_gb)}G"]
 
+        # Host RAM ceiling. Without one, a single tenant's runaway process
+        # takes every other rental on the machine down with it.
+        ram_gb = spec.get("ram_gb")
+        if ram_gb:
+            args += ["--memory", f"{int(float(ram_gb) * 1024)}m"]
+
         for internal, external in port_map.items():
             port, _, proto = internal.partition("/")
             args += ["-p", f"{external}:{port}/{proto or 'tcp'}"]
@@ -394,6 +480,40 @@ class Docker:
             return None
         r = self._run(["inspect", "-f", "{{.Id}}", name])
         return r.stdout.strip()[:64] if r.returncode == 0 and r.stdout.strip() else None
+
+    def exit_info(self, name):
+        """(exit_code, finished_at_unix) for a stopped container.
+
+        FinishedAt is what tells a container that finished its work apart from
+        one the host rebooted out from under: the former stopped after the
+        host came up, the latter before.
+        """
+        if not self.enabled:
+            return None, None
+        r = self._run(
+            ["inspect", "-f", "{{.State.ExitCode}} {{.State.FinishedAt}}", name]
+        )
+        if r.returncode != 0 or not r.stdout.strip():
+            return None, None
+        code, _, finished = r.stdout.strip().partition(" ")
+        try:
+            code = int(code)
+        except ValueError:
+            code = None
+        finished_ts = None
+        if finished and not finished.startswith("0001-"):
+            try:
+                # Docker prints RFC 3339 with nanoseconds; trim to microseconds.
+                head, _, tail = finished.partition(".")
+                frac = "".join(c for c in tail if c.isdigit())[:6]
+                zone = tail[len("".join(c for c in tail if c.isdigit())):] or "Z"
+                iso = f"{head}.{frac or '0'}{zone}".replace("Z", "+00:00")
+                import datetime as _dt
+
+                finished_ts = _dt.datetime.fromisoformat(iso).timestamp()
+            except ValueError:
+                finished_ts = None
+        return code, finished_ts
 
     def start(self, name):
         return self._run(["start", name]).returncode == 0
@@ -456,6 +576,9 @@ class Agent:
         self.machine_key = None
         self.machine_id = None
         self.ports_used: dict[str, int] = {}
+        # Containers that stopped before this instant were killed by a host
+        # reboot, not by their own workload finishing.
+        self.boot_time = _boot_time()
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         self.state_file = STATE_DIR / "machine.json"
 
@@ -577,10 +700,35 @@ class Agent:
                     break
         return mapping
 
+    def sample_gpus(self) -> dict:
+        """Per-tick GPU utilisation; empty when simulating or without nvidia-smi."""
+        if self.simulate:
+            return {}
+        return gpu_samples()
+
+    def _should_restart(self, name, state, spec) -> bool:
+        """Should a non-running container be started again?
+
+        Yes if it never ran, if the host rebooted out from under it, or if the
+        control plane's latest request to run post-dates its exit (the renter
+        pressed start, or the scheduler resumed a preempted bid). No if it
+        stopped on its own after that request: the job is finished.
+        """
+        if state in ("created", "restarting"):
+            return True
+        code, finished = self.docker.exit_info(name)
+        if finished is None:
+            return True  # cannot tell; honour the contract rather than strand it
+        if finished < self.boot_time:
+            return True
+        start_after = float(spec.get("start_after") or 0.0)
+        return start_after > finished
+
     # -- reconcile --
     def reconcile(self, desired):
         running = self.docker.ps()
         reports = []
+        samples = self.sample_gpus() if desired else {}
 
         for spec in desired:
             iid = spec["id"]
@@ -614,15 +762,37 @@ class Agent:
                             reports[-1].update(actual_status="running", container_id=cid)
                         continue
 
-                    if state != "running":
-                        self.docker.start(name)
-                    self._sync_keys(name, spec)
-                    up, down = self.docker.net_bytes(name)
                     port_map = {
                         k.split(":", 1)[1]: v
                         for k, v in self.ports_used.items()
                         if k.startswith(f"{iid}:")
                     }
+                    if state != "running":
+                        if self._should_restart(name, state, spec):
+                            log(f"starting instance {iid} (container was {state})")
+                            self.docker.start(name)
+                        else:
+                            # The workload finished on its own. Restarting it
+                            # would run a completed job again and keep the
+                            # meter going on a rental that is done.
+                            code, _ = self.docker.exit_info(name)
+                            report = {
+                                "id": iid,
+                                "actual_status": "exited",
+                                "container_id": cid,
+                                "port_map": port_map,
+                                "ssh_port": port_map.get("22/tcp"),
+                                "status_msg": (
+                                    f"exited with code {code}" if code is not None else "exited"
+                                ),
+                            }
+                            if spec.get("want_logs"):
+                                report["logs"] = self.docker.logs(name)
+                            reports.append(report)
+                            continue
+                    self._sync_keys(name, spec)
+                    up, down = self.docker.net_bytes(name)
+                    util, mem = attribute_gpu(samples, spec.get("gpu_idxs"))
                     report = {
                         "id": iid,
                         "actual_status": "running",
@@ -631,6 +801,8 @@ class Agent:
                         "ssh_port": port_map.get("22/tcp"),
                         "bytes_up": up,
                         "bytes_down": down,
+                        "gpu_util_pct": util,
+                        "gpu_mem_mb": mem,
                     }
                     # Logs are pulled only when asked for: shipping them every
                     # tick would be a lot of traffic for something nobody is

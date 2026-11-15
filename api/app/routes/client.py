@@ -613,6 +613,8 @@ class CreateInstanceIn(BaseModel):
     image: str | None = None
     template_id: int | None = None
     disk_gb: float = 10.0
+    # Host RAM ceiling in GB; None leaves the container unlimited.
+    ram_gb: float | None = Field(default=None, gt=0)
     onstart: str | None = None
     env: dict = Field(default_factory=dict)
     ports: list[str] = Field(default_factory=list)
@@ -642,6 +644,7 @@ def instance_json(inst: Instance, machine: Machine | None = None) -> dict:
         "gpu_name": m.gpu_name if m else None,
         "image": inst.image,
         "disk_gb": inst.disk_gb,
+        "ram_gb": inst.ram_gb,
         "label": inst.label,
         "volume_id": inst.volume_id,
         "volume_mount": inst.volume_mount,
@@ -656,6 +659,9 @@ def instance_json(inst: Instance, machine: Machine | None = None) -> dict:
         "port_map": inst.port_map or {},
         "ssh_host": inst.ssh_host,
         "ssh_port": inst.ssh_port,
+        "gpu_util_pct": inst.gpu_util_pct,
+        "gpu_mem_mb": inst.gpu_mem_mb,
+        "util_at": inst.util_at.isoformat() if inst.util_at else None,
         "dph_total": _f(inst.dph_locked),
         "storage_cost": _f(inst.storage_cost_locked),
         "cost_compute": _f(inst.cost_compute),
@@ -668,6 +674,23 @@ def instance_json(inst: Instance, machine: Machine | None = None) -> dict:
         "started_at": inst.started_at.isoformat() if inst.started_at else None,
         "destroyed_at": inst.destroyed_at.isoformat() if inst.destroyed_at else None,
     }
+
+
+def resolve_launch_mode(template_mode: str | None, ssh: bool, jupyter: bool) -> str:
+    """Which bootstrap the agent should run as PID 1.
+
+    A template says so explicitly. A bare image says it through the ssh and
+    jupyter flags: asking for ssh and getting port 22 mapped to nothing
+    listening is a connection that cannot work, so the flag has to imply the
+    mode that installs sshd.
+    """
+    if template_mode:
+        return template_mode
+    if jupyter:
+        return "jupyter"
+    if ssh:
+        return "ssh"
+    return "entrypoint"
 
 
 @router.put("/instances/")
@@ -731,8 +754,10 @@ def create_instance(
 
     env = dict(template.env or {}) if template else {}
     env.update(body.env or {})
-    if template:
-        env.setdefault("VASTRE_LAUNCH_MODE", template.launch_mode)
+    env.setdefault(
+        "VASTRE_LAUNCH_MODE",
+        resolve_launch_mode(template.launch_mode if template else None, wants_ssh, wants_jup),
+    )
 
     # Allocate specific GPU indices so the agent can pin them.
     free = scheduler.free_gpu_indices(db, machine, n)
@@ -773,6 +798,7 @@ def create_instance(
         gpu_idxs=free,
         image=image,
         disk_gb=disk_gb,
+        ram_gb=body.ram_gb,
         onstart=body.onstart or (template.onstart if template else None),
         env=env,
         ports=ports,
@@ -850,6 +876,10 @@ def manage_instance(
         raise HTTPException(402, "no prepaid credit")
     inst.intended_status = body.state
     inst.status_msg = None
+    if body.state == "running":
+        # A fresh request to run: the agent will restart a container that
+        # finished before this moment, and leave alone one that exits after.
+        inst.start_requested_at = _now()
     db.commit()
     return {"success": True, "instance": instance_json(inst)}
 

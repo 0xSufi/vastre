@@ -61,6 +61,12 @@ def test_ssh_mode_provisions_sshd():
     assert "authorized_keys" in script
 
 
+def test_ssh_mode_serves_sftp_so_scp_works():
+    """OpenSSH 9 scp uses SFTP: no subsystem means scp fails while ssh works."""
+    script = render_init("ssh", None, wants_portal=False)
+    assert 'echo "Subsystem sftp internal-sftp"' in script
+
+
 def test_ssh_mode_disables_password_auth():
     """Key auth only. An image shipping a root password must not open a door."""
     script = render_init("ssh", None, wants_portal=False)

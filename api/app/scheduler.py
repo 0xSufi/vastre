@@ -61,6 +61,7 @@ def rebalance(db, machine: Machine) -> dict:
             if inst.preempted:
                 inst.preempted = False
                 inst.intended_status = "running"
+                inst.start_requested_at = _now()
                 inst.status_msg = "resumed: capacity available again"
                 resumed.append(inst.id)
         else:

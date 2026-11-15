@@ -28,6 +28,7 @@ def machine_json(m: Machine) -> dict:
         "gpus_available": m.gpus_available(),
         "gpu_ram_mb": m.gpu_ram_mb,
         "cpu_name": m.cpu_name,
+        "cpu_arch": m.cpu_arch or "amd64",
         "cpu_cores": m.cpu_cores,
         "cpu_ram_mb": m.cpu_ram_mb,
         "disk_space_gb": m.disk_space_gb,

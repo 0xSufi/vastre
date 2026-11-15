@@ -82,9 +82,35 @@ async def _invoice_loop():
         await asyncio.sleep(INVOICE_INTERVAL)
 
 
+# Columns added after a table first shipped. create_all() only creates missing
+# tables, so a live database needs these applied by hand; there is no Alembic
+# here and the list is short enough to keep inline. Idempotent on Postgres.
+_ADDED_COLUMNS = [
+    ("machines", "cpu_arch", "VARCHAR(16) DEFAULT 'amd64'"),
+    ("instances", "ram_gb", "FLOAT"),
+    ("instances", "start_requested_at", "TIMESTAMP WITH TIME ZONE"),
+    ("instances", "gpu_util_pct", "FLOAT"),
+    ("instances", "gpu_mem_mb", "INTEGER"),
+    ("instances", "util_at", "TIMESTAMP WITH TIME ZONE"),
+]
+
+
+def ensure_columns(bind):
+    if bind.dialect.name != "postgresql":
+        return
+    from sqlalchemy import text
+
+    with bind.begin() as conn:
+        for table, column, ddl in _ADDED_COLUMNS:
+            conn.execute(
+                text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {ddl}")
+            )
+
+
 @app.on_event("startup")
 async def startup():
     Base.metadata.create_all(engine)
+    ensure_columns(engine)
     # Seed the built-in stacks so a fresh install has something to rent.
     db = SessionLocal()
     try:

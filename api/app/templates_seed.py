@@ -96,6 +96,33 @@ BUILTIN = [
         "recommended": True,
     },
     {
+        "name": "FieldForge solver",
+        "description": "FieldForge MoM + OrthoRoute router over ssh. Bootstrap ships the sources.",
+        # Multi-arch runtime base so the same template schedules on an amd64
+        # 3090 host and the aarch64 Spark; the solver sources are rsynced in by
+        # kicad-web's bootstrap path rather than baked.
+        "image": "nvidia/cuda:13.0.1-runtime-ubuntu24.04",
+        "launch_mode": "ssh",
+        "ports": ["22/tcp", "9425/tcp"],
+        "env": {
+            "FF_MOM_GPU": "1",
+            "PORTAL_CONFIG": "localhost:9425:19425:/:gpu-router (WebSocket)",
+        },
+        # The bootstrap rsyncs sources in and builds a venv, so the image needs
+        # rsync and python before it arrives. onstart defines the container's
+        # lifetime, hence the idle loop after the install.
+        "onstart": (
+            "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null 2>&1; "
+            "apt-get install -y -qq rsync python3 python3-venv python3-pip "
+            ">/dev/null 2>&1; touch /vastre-ready; while true; do sleep 3600; done"
+        ),
+        # cupy-cuda13x needs a 13.x driver; a CUDA 12.8 host would import-fail
+        # after the rental has already been paid for.
+        "extra_filters": {"cuda_max_good": {"gte": 13.0}},
+        "recommended_disk_gb": 20.0,
+        "recommended": True,
+    },
+    {
         "name": "Python HTTP demo",
         "description": "Tiny web server. Useful for proving port mapping works.",
         "image": "python:3.11-alpine",

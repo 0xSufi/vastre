@@ -92,6 +92,7 @@ class HardwareIn(BaseModel):
     driver_version: str | None = None
     compute_cap: int = 0
     cpu_name: str | None = None
+    cpu_arch: str = "amd64"
     cpu_cores: int = 0
     cpu_ram_mb: int = 0
     disk_name: str | None = None
@@ -146,6 +147,10 @@ class InstanceReport(BaseModel):
     bytes_up: int = 0
     bytes_down: int = 0
     logs: str | None = None
+    # None means "not sampled" (no nvidia-smi, simulated GPU, older agent);
+    # that is unknown, not idle.
+    gpu_util_pct: float | None = None
+    gpu_mem_mb: int | None = None
 
 
 class HeartbeatIn(BaseModel):
@@ -185,6 +190,10 @@ def heartbeat(
             inst.bytes_up = r.bytes_up
         if r.bytes_down:
             inst.bytes_down = r.bytes_down
+        if r.gpu_util_pct is not None:
+            inst.gpu_util_pct = r.gpu_util_pct
+            inst.gpu_mem_mb = r.gpu_mem_mb
+            inst.util_at = _now()
         if r.logs is not None:
             inst.logs_text = r.logs[-40000:]
             inst.logs_at = _now()
@@ -209,14 +218,21 @@ def heartbeat(
     for inst in machine.instances:
         if inst.destroyed_at is not None:
             continue
+        asked = inst.start_requested_at or inst.created_at
+        if asked is not None and asked.tzinfo is None:
+            asked = asked.replace(tzinfo=dt.timezone.utc)
         desired.append(
             {
                 "id": inst.id,
                 "intended_status": inst.intended_status,
+                # Unix time of the latest request to run. A container that
+                # stopped after this did so on its own and stays stopped.
+                "start_after": asked.timestamp() if asked else 0.0,
                 "image": inst.image,
                 "num_gpus": inst.num_gpus,
                 "gpu_idxs": inst.gpu_idxs or [],
                 "disk_gb": inst.disk_gb,
+                "ram_gb": inst.ram_gb,
                 "env": inst.env or {},
                 "ports": inst.ports or [],
                 "onstart": inst.onstart,

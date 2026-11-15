@@ -48,6 +48,11 @@ start_sshd() {
     echo "ChallengeResponseAuthentication no"
     echo "UsePAM no"
     echo "AcceptEnv *"
+    # OpenSSH 9 scp speaks SFTP; without a subsystem every scp/sftp/rsync-
+    # over-sftp into the rental fails with "subsystem request failed" while
+    # plain ssh works, which is a maddening thing to debug from outside.
+    # internal-sftp needs no extra binary.
+    echo "Subsystem sftp internal-sftp"
   } > /etc/ssh/sshd_config
   SSHD=$(command -v sshd || echo /usr/sbin/sshd)
   "$SSHD" -e 2>>/vastre-init.log &
