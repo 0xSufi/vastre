@@ -311,6 +311,68 @@ account first — the container only accepts keys the account registered.
   reliability filter is currently decorative.
 - **DLPerf is a shape, not a calibration** — see Verification below.
 
+## Operating it
+
+There is an operator console at `/admin`, backed by `/api/v0/admin/`. It exists
+because six questions kept getting answered by hand with `psql`: why isn't this
+machine listed, which rentals are burning money doing nothing, which of these 34
+rows is the real box, do the books still balance, what is this tenant spending,
+and what exactly am I about to destroy.
+
+**The surface is invisible.** A key without an admin grant gets `404` from every
+admin route — not `403`, which would confirm the endpoint exists and tell an
+attacker where to aim. The body is byte-identical to the one an unrouted path
+returns, and there is a test that asserts exactly that. The console honours the
+same rule: no Operations link, no error, nothing that hints there was anything
+to find.
+
+**Admin is a grant, not a flag on the user.** A boolean says someone is an
+admin; a row says who gave them the keys, when, and survives revocation. New
+grants are read-only, because most operator work is looking and the safe default
+for the surface that can destroy anyone's rental is that it cannot.
+
+The first admin is created from the machine, never over HTTP — an endpoint that
+could bootstrap admin would be a way in for whoever reached it first:
+
+```bash
+make admin-grant EMAIL=you@example.com WRITE=1   # omit WRITE for read-only
+make admin-list
+```
+
+**Nothing destructive happens quietly.** Every mutation needs a reason of real
+length and writes an `admin_audit` row in the same transaction as the change, so
+an action cannot succeed unaudited and an audit row cannot describe something
+that rolled back. Destroying someone else's rental is two-step by construction:
+the unconfirmed call returns the settlement — whose it is, what it was running,
+what they get back, whether the disk survives — and refuses. That gate is a
+mistake written down; an instance was destroyed here on a glance at `nvidia-smi`
+and it turned out to belong to someone else.
+
+**No route returns another account's credentials.** Not the API key, not a
+machine key, not SSH keys. An operator can watch a tenant; they cannot become
+one. Tested.
+
+What the pages actually answer:
+
+| Page | Answers |
+|---|---|
+| Overview | is anything wrong right now — unbalanced ledger, orphaned rentals, quiet GPUs — before any statistics |
+| Rentals | which contracts are billing with no host behind them, and which GPUs are sitting quiet |
+| Fleet | every machine with **all** the reasons it is not sellable, plus duplicate rows grouped by physical box |
+| Tenants | balances, burn rate, and whether topups minus spend actually equals the credit, with the arithmetic shown |
+| Audit log | what operators did, why, and the before/after of each change — readable by read-only admins, because oversight only the powerful can perform is not oversight |
+| Access | who has admin, who granted it, and revocation that refuses to lock out the last write-capable admin |
+
+**Quiet GPUs is a reading, not a verdict.** A utilisation sample says the GPU is
+idle *now*; it does not say the rental has been idle since it started. An
+install pegs the CPU for twenty minutes and leaves the GPU at zero the whole
+time — a live rental was flagged exactly that way during testing. So instances
+younger than 15 minutes are never listed, a sample older than 60s is discarded
+rather than believed, a `NULL` stays *unknown* rather than becoming *idle*, and
+the page never claims a retrospective "money wasted" figure it cannot measure.
+GPU memory held at 0% utilisation is reported separately from an empty GPU,
+because a blocked process and an abandoned one need different responses.
+
 ## Not built
 
 Cloud sync,
@@ -327,6 +389,12 @@ were deliberately cut to reach a working loop.
 - The metering sweep loads every live instance each tick. Fine for hundreds,
   not for hundreds of thousands.
 - Agent state lives in one JSON file; there is no crash-consistency story.
+- Idle detection reads a single utilisation sample, so it can tell you a GPU is
+  quiet now but not that it has been quiet for an hour. Distinguishing a long
+  install from an abandoned rental properly needs sustained-idle tracking — a
+  timestamp of when utilisation last crossed the threshold — which the agent
+  does not yet report. Until then the console presents it as a reading to check
+  rather than a verdict to act on.
 - Reliability is a static 1.0, not measured from observed uptime, so the
   reliability filter is currently decorative.
 - `docker compose` v2 is required. Legacy `docker-compose` v1.29 cannot run this
@@ -337,11 +405,13 @@ were deliberately cut to reach a working loop.
 
 ```
 api/app/       models, search, billing, verification, routes/
+               admin_models, admin_auth, admin_ops — the operator surface
 agent/         agent.py — the host daemon
 cli/vastre.py  command line client
-web/src/       console: pages/, lib/
-scripts/       demo.py (the 8 steps), shoot.py (screenshots)
-tests/         billing math, filter grammar, integration
+web/src/       console: pages/, pages/admin/, lib/
+scripts/       demo.py (the 8 steps), shoot.py (screenshots),
+               admin_grant.py (bootstraps the first operator)
+tests/         billing math, filter grammar, integration, admin
 ```
 
 ## Configuration
