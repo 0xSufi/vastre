@@ -31,6 +31,10 @@ IDLE_GPU_PERCENT = 5.0
 # just started has no meaningful idle history yet, and the container may still
 # be starting its process.
 MIN_UPTIME_SECONDS = 3 * 60
+# Below this, reported GPU memory is the driver's own overhead rather than a
+# tenant process. A live idle rental reported 1 MB, which is not "a process is
+# holding the GPU" by any reading.
+HELD_MEMORY_MB = 64
 # Heartbeats are ~10s apart. A utilisation reading older than this describes
 # the past, so it is discarded rather than believed.
 STALE_SAMPLE_SECONDS = 60
@@ -181,7 +185,9 @@ def idle_burn(db, idle_for_seconds: int = IDLE_FOR_SECONDS) -> list[dict]:
                 # A process holding GPU memory at 0% util is paused or blocked,
                 # not absent. Worth telling apart from an empty GPU when
                 # deciding whether to contact the renter or just stop it.
-                "holds_gpu_memory": bool(mem_mb) and not stale,
+                "holds_gpu_memory": (
+                    not stale and (mem_mb or 0) >= HELD_MEMORY_MB
+                ),
                 "dph": _f(inst.dph_locked),
                 "spent": _f(inst.cost_compute) + _f(inst.cost_storage),
                 # Now that idleness is measured rather than guessed, this is a

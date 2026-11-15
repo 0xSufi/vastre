@@ -631,6 +631,14 @@ def test_memory_held_at_zero_percent_is_distinguished(env):
     assert row["holds_gpu_memory"] is True
 
 
+def test_driver_overhead_is_not_a_held_process(env):
+    """A live idle rental reported 1 MB. That is the driver, not a tenant."""
+    db, inst = env["db"], env["inst"]
+    _sample(inst, 0.0, idle_minutes=90, mem=1)
+    db.flush()
+    assert admin_ops.idle_burn(db)[0]["holds_gpu_memory"] is False
+
+
 def test_unknown_status_is_not_idle(env):
     """An agent restart left a live instance in 'unknown'. It was working."""
     db, inst = env["db"], env["inst"]
