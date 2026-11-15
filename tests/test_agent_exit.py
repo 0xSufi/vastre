@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -31,9 +32,13 @@ def _iso(ts: float) -> str:
 class FakeDocker(agentmod.Docker):
     """Drives the real Docker wrapper's parsing against canned CLI output."""
 
-    def __init__(self, containers):
+    def __init__(self, containers, images=("ubuntu:24.04",), pull_ok=True):
         super().__init__(enabled=True, gpu_passthrough=True)
         self.containers = containers  # name -> {id, state, code, finished}
+        self.images = set(images)
+        self.pull_ok = pull_ok
+        self.pull_gate = threading.Event()  # a real pull takes minutes; hold it
+        self.pull_gate.set()
         self.calls = []
 
     def _run(self, args, **kw):
@@ -56,6 +61,14 @@ class FakeDocker(agentmod.Docker):
                 out = c["id"]
         elif verb == "run":
             out = "newcontainerid"
+        elif verb == "image":
+            rc = 0 if args[-1] in self.images else 1
+        elif verb == "pull":
+            self.pull_gate.wait(5)
+            if self.pull_ok:
+                self.images.add(args[-1])
+            else:
+                rc, out = 1, "manifest unknown"
         return subprocess.CompletedProcess(args, rc, out, "")
 
 
@@ -201,3 +214,32 @@ def test_gpu_samples_parse_nvidia_smi_csv(monkeypatch):
         lambda *a, **k: "0, 45, 5140\n1, [N/A], [N/A]\n",
     )
     assert agentmod.gpu_samples() == {0: (45.0, 5140), 1: (0.0, 0)}
+
+
+def test_cold_image_pull_reports_loading_and_keeps_the_heartbeat_alive(agent):
+    """A multi-GB pull used to run inside `docker run` on the heartbeat path,
+    so the host read as offline for minutes and fell off the market."""
+    agent.docker = FakeDocker({}, images=())
+    agent.docker.pull_gate.clear()  # pull in flight
+    (report,) = agent.reconcile([spec()])
+    assert report["actual_status"] == "loading"
+    assert report["status_msg"].startswith("pulling image ubuntu:24.04")
+    assert not any(c[0] == "run" for c in agent.docker.calls)
+    agent.docker.pull_gate.set()
+    agent.pulls["ubuntu:24.04"]["thread"].join(5)
+    (report,) = agent.reconcile([spec()])
+    assert report["actual_status"] == "running"
+    assert any(c[0] == "run" for c in agent.docker.calls)
+    assert "ubuntu:24.04" not in agent.pulls
+
+
+def test_failed_pull_is_reported_and_not_hammered(agent):
+    agent.docker = FakeDocker({}, images=(), pull_ok=False)
+    agent.reconcile([spec()])
+    agent.pulls["ubuntu:24.04"]["thread"].join(5)
+    (report,) = agent.reconcile([spec()])
+    assert report["actual_status"] == "loading"
+    assert "image pull failed: manifest unknown" in report["status_msg"]
+    pulls_before = sum(1 for c in agent.docker.calls if c[0] == "pull")
+    agent.reconcile([spec()])
+    assert sum(1 for c in agent.docker.calls if c[0] == "pull") == pulls_before  # cooldown

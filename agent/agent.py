@@ -22,6 +22,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -474,6 +475,20 @@ class Docker:
             return None, (r.stderr or "").strip()[:500]
         return r.stdout.strip()[:64], None
 
+    def image_present(self, image) -> bool:
+        if not self.enabled:
+            return True
+        return self._run(["image", "inspect", image]).returncode == 0
+
+    def pull(self, image) -> tuple[bool, str | None]:
+        """Blocking pull; run it on a thread, never on the heartbeat path."""
+        if not self.enabled:
+            return True, None
+        r = self._run(["pull", "-q", image], timeout=3600)
+        if r.returncode != 0:
+            return False, (r.stderr or r.stdout or "").strip()[-300:] or "pull failed"
+        return True, None
+
     def inspect_id(self, name):
         """Container id for `name`, or None. Includes stopped containers."""
         if not self.enabled:
@@ -576,6 +591,10 @@ class Agent:
         self.machine_key = None
         self.machine_id = None
         self.ports_used: dict[str, int] = {}
+        # Image pulls in flight, by image. A cold pull of a CUDA image takes
+        # minutes; doing it inside `docker run` on the heartbeat path made the
+        # whole host read as offline for that long and drop off the market.
+        self.pulls: dict[str, dict] = {}
         # Containers that stopped before this instant were killed by a host
         # reboot, not by their own workload finishing.
         self.boot_time = _boot_time()
@@ -700,6 +719,40 @@ class Agent:
                     break
         return mapping
 
+    PULL_RETRY_SECONDS = 30
+
+    def image_pull_state(self, image) -> str | None:
+        """None when the image is local; otherwise a status line to report.
+
+        Starts the pull on a background thread the first time an image is
+        missing, so the heartbeat keeps ticking and the renter sees
+        "pulling image … (42s)" instead of a host that went dark. A failed
+        pull is retried after a cooldown rather than every tick.
+        """
+        if self.docker.image_present(image):
+            self.pulls.pop(image, None)
+            return None
+        now = time.time()
+        p = self.pulls.get(image)
+        finished = p is not None and not p["thread"].is_alive()
+        if p is None or (finished and now - (p["ended"] or now) >= self.PULL_RETRY_SECONDS):
+            p = {"thread": None, "started": now, "ended": None, "error": None}
+
+            def run(entry=p, image=image):
+                ok, err = self.docker.pull(image)
+                entry["error"] = None if ok else (err or "pull failed")
+                entry["ended"] = time.time()
+
+            p["thread"] = threading.Thread(target=run, daemon=True)
+            p["thread"].start()
+            self.pulls[image] = p
+            log(f"pulling image {image} in the background")
+        if p["thread"].is_alive():
+            return f"pulling image {image} ({int(now - p['started'])}s)"
+        if p["error"] is None:
+            return None  # pulled; create can proceed this tick
+        return f"image pull failed: {p['error']} (retrying)"
+
     def sample_gpus(self) -> dict:
         """Per-tick GPU utilisation; empty when simulating or without nvidia-smi."""
         if self.simulate:
@@ -739,6 +792,12 @@ class Agent:
             try:
                 if want == "running":
                     if cid is None:
+                        pulling = self.image_pull_state(spec["image"])
+                        if pulling is not None:
+                            reports.append(
+                                {"id": iid, "actual_status": "loading", "status_msg": pulling}
+                            )
+                            continue
                         port_map = self._alloc_ports(iid, spec.get("ports") or [])
                         log(f"launching instance {iid}: {spec['image']} ports={port_map}")
                         reports.append(
