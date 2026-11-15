@@ -6,7 +6,7 @@ API ?= http://localhost:8000
 # `docker-compose` binary (v1). Pick whichever this machine actually has.
 COMPOSE := $(shell docker compose version >/dev/null 2>&1 && echo "docker compose" || echo "docker-compose")
 
-.PHONY: help venv dev-api dev-agent dev-web test demo gpu-check ssh-check preempt-check up down logs clean fleet fleet-install fleet-status host-install shots build
+.PHONY: help venv dev-api dev-agent dev-web test demo gpu-check ssh-check preempt-check up down logs clean fleet fleet-install fleet-status host-install shots build admin-grant admin-list
 
 help:
 	@echo "make venv      - create .venv and install python deps"
@@ -23,12 +23,14 @@ help:
 	@echo "make host-install HOST=user@box - onboard one new machine end to end"
 	@echo "make fleet-install - install the agent as a systemd unit on every host"
 	@echo "make fleet-status  - is the agent running everywhere?"
+	@echo "make admin-grant EMAIL=you@example.com - bless the first operator"
+	@echo "make admin-list    - who currently has admin"
 	@echo "make down      - stop compose and remove rental containers"
 
 venv:
 	python3 -m venv .venv
 	$(PIP) -q install --upgrade pip
-	$(PIP) -q install -r api/requirements.txt -r agent/requirements.txt pytest
+	$(PIP) -q install -r api/requirements.txt -r agent/requirements.txt pytest httpx
 	@echo "venv ready"
 
 test:
@@ -117,6 +119,17 @@ fleet:
 
 shots:
 	$(PY) scripts/shoot.py http://localhost:5174 .demo/renter.key .demo/shots
+
+# Admin is granted from the machine, never over HTTP: the first admin cannot be
+# created by the admin API without already existing, and an endpoint that broke
+# that circle would be a way in for whoever reached it first.
+# WRITE=1 allows mutations; the default grant can only look.
+admin-grant:
+	@test -n "$(EMAIL)" || { echo "usage: make admin-grant EMAIL=you@example.com [WRITE=1]"; exit 2; }
+	$(PY) scripts/admin_grant.py $(EMAIL) $(if $(WRITE),--write,)
+
+admin-list:
+	$(PY) scripts/admin_grant.py --list
 
 down:
 	-$(COMPOSE) down -v

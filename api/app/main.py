@@ -9,8 +9,11 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from . import billing
 from .db import Base, SessionLocal, engine
+# Imported for its side effect: the admin tables have to be registered on Base
+# before create_all() runs, or a fresh database comes up without them.
+from . import admin_models  # noqa: F401
 from .models import User
-from .routes import client, daemon, host
+from .routes import admin, client, daemon, host
 
 METER_INTERVAL = float(os.environ.get("METER_INTERVAL", "1.0"))
 INVOICE_INTERVAL = float(os.environ.get("INVOICE_INTERVAL", "5.0"))
@@ -23,6 +26,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Admin goes first so its explicit /api/v0/admin prefix is matched before any
+# parameterised path under /api/v0 gets a chance at it.
+app.include_router(admin.router)
 app.include_router(client.router)
 app.include_router(host.router)
 app.include_router(daemon.router)
