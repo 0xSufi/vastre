@@ -6,7 +6,7 @@ API ?= http://localhost:8000
 # `docker-compose` binary (v1). Pick whichever this machine actually has.
 COMPOSE := $(shell docker compose version >/dev/null 2>&1 && echo "docker compose" || echo "docker-compose")
 
-.PHONY: help venv dev-api dev-agent dev-web test demo gpu-check ssh-check preempt-check up down logs clean fleet fleet-install fleet-status shots build
+.PHONY: help venv dev-api dev-agent dev-web test demo gpu-check ssh-check preempt-check up down logs clean fleet fleet-install fleet-status host-install shots build
 
 help:
 	@echo "make venv      - create .venv and install python deps"
@@ -20,6 +20,7 @@ help:
 	@echo "make dev-agent - run a host agent locally (needs VASTRE_API_KEY)"
 	@echo "make dev-web   - run the console dev server"
 	@echo "make fleet     - register every host in FLEET_HOSTS over ssh"
+	@echo "make host-install HOST=user@box - onboard one new machine end to end"
 	@echo "make fleet-install - install the agent as a systemd unit on every host"
 	@echo "make fleet-status  - is the agent running everywhere?"
 	@echo "make down      - stop compose and remove rental containers"
@@ -85,6 +86,19 @@ HOST_KEY = $(shell cat .demo/host.key 2>/dev/null)
 # Install the agent as a systemd unit so machines survive logout and reboot.
 # Agents started over ssh die with the session, which is how a machine silently
 # leaves the marketplace.
+# Full host onboarding for one machine: docker, GPU passthrough, agent.
+# HOST=user@box make host-install
+host-install:
+	@test -n "$(HOST)" || { echo "usage: HOST=user@box make host-install"; exit 1; }
+	@test -n "$(HOST_KEY)" || { echo "no host key in .demo/host.key"; exit 1; }
+	ssh -o BatchMode=yes $(HOST) 'mkdir -p /tmp/vastre-src/agent /tmp/vastre-src/scripts'
+	scp -q agent/agent.py agent/bootstrap.py $(HOST):/tmp/vastre-src/agent/
+	scp -q scripts/install_agent.sh scripts/install_host.sh $(HOST):/tmp/vastre-src/scripts/
+	@echo ""
+	@echo "Staged. Run this on $(HOST) (it needs sudo):"
+	@echo "  ssh -t $(HOST) 'sudo /tmp/vastre-src/scripts/install_host.sh \\"
+	@echo "      --server $(CONTROL_URL) --api-key $(HOST_KEY) --src /tmp/vastre-src'"
+
 fleet-install:
 	FLEET_HOSTS="$(FLEET_HOSTS)" API=$(API) ./scripts/fleet.sh install
 

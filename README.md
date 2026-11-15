@@ -207,6 +207,21 @@ socket — the same position a real renter is in. Selling a GPU you cannot deliv
 is the defining failure of a GPU marketplace, and it is exactly what no
 outside-the-container check can catch.
 
+### Onboarding a machine
+
+`scripts/install_host.sh` takes a box with an NVIDIA driver to a verified,
+earning machine in one command: Docker from the distro repo, the NVIDIA
+Container Toolkit with the runtime wired up, **a proof that `docker run --gpus`
+actually works**, then the agent as a systemd unit. Idempotent, so a partial
+failure can just be re-run.
+
+```
+HOST=binyu@newbox make host-install     # stages the files, prints the command
+```
+
+The install itself needs root on that machine, so it is run there rather than
+pushed — a host operator should see what is about to touch their system.
+
 ### Running the fleet
 
 `make fleet-install` installs the agent as a **systemd unit** on localhost and
