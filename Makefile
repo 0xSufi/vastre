@@ -84,7 +84,11 @@ dev-web:
 
 # Register a fleet of remote hosts. Each must have python3 + requests and be
 # able to reach CONTROL_URL.
-FLEET_HOSTS ?= spark server
+# Every host that runs an agent. A machine left out of this list still works,
+# but silently stops receiving agent updates — workstation3 sat two commits
+# behind for a day that way, blocking on an image pull the newer agent handles
+# on a background thread. Onboarding a box means adding it here.
+FLEET_HOSTS ?= spark server workstation3
 CONTROL_URL ?= http://$(shell hostname -I | awk '{print $$1}'):8000
 HOST_KEY = $(shell cat .demo/host.key 2>/dev/null)
 

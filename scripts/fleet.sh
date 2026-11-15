@@ -7,7 +7,7 @@ set -uo pipefail
 
 ACTION="${1:-status}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-HOSTS="${FLEET_HOSTS:-spark server}"
+HOSTS="${FLEET_HOSTS:-spark server workstation3}"
 SSH_USER="${FLEET_USER:-binyu}"
 API="${API:-http://localhost:8000}"
 # `hostname -I` lists docker bridges first on a machine running containers, and
@@ -56,13 +56,27 @@ case "$ACTION" in
     done
     ;;
   status)
+    # "Running" is not the same as "current". A host left out of FLEET_HOSTS
+    # keeps reporting active while running an agent from weeks ago —
+    # workstation3 did exactly that, blocking on an image pull that the newer
+    # agent handles on a background thread. So compare checksums too.
+    WANT=$(md5sum "$ROOT/agent/agent.py" | cut -d' ' -f1)
+    echo "expecting agent ${WANT:0:8}"
     printf -- "--- localhost --- "
     systemctl is-active vastre-agent 2>/dev/null || echo inactive
     for h in $HOSTS; do
-      printf -- "--- %s --- " "$h"
-      ssh -o BatchMode=yes -o ConnectTimeout=6 "$SSH_USER@$h" \
-        'systemctl is-active vastre-agent 2>/dev/null || echo inactive' 2>/dev/null \
-        || echo unreachable
+      printf -- "--- %-14s " "$h"
+      state=$(ssh -o BatchMode=yes -o ConnectTimeout=6 "$SSH_USER@$h" \
+        'systemctl is-active vastre-agent 2>/dev/null || echo inactive;
+         md5sum /opt/vastre/agent.py 2>/dev/null | cut -d" " -f1 || echo none' \
+        2>/dev/null) || { echo "unreachable"; continue; }
+      active=$(echo "$state" | head -1)
+      got=$(echo "$state" | tail -1)
+      if [ "$got" = "$WANT" ]; then
+        echo "$active, agent current"
+      else
+        echo "$active, agent STALE (${got:0:8}) — run 'make fleet-install'"
+      fi
     done
     echo "--- machines visible to the control plane ---"
     curl -s -m 8 "$API/api/v0/machines/" -H "Authorization: Bearer $HOST_KEY" \
