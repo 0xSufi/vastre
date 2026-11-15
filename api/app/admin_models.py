@@ -67,8 +67,12 @@ class AdminAudit(Base):
 
     id = Column(Integer, primary_key=True)
     ts = Column(DateTime(timezone=True), nullable=False, default=_now)
-    actor_id = Column(Integer, ForeignKey("users.id"), nullable=False)
-    actor_email = Column(String(255))  # denormalised: survives account deletion
+    # Nullable because not every actor is an account. Bootstrapping the first
+    # admin happens from a shell on the database host, and the operating system
+    # user behind it has no user row — inventing one would put a fictitious id
+    # in the audit trail. actor_email is the identity that is always present.
+    actor_id = Column(Integer, ForeignKey("users.id"))
+    actor_email = Column(String(255), nullable=False)
     action = Column(String(64), nullable=False)
     target_type = Column(String(32))  # machine | instance | user | volume
     target_id = Column(String(64))

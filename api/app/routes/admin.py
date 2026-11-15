@@ -274,6 +274,11 @@ def list_machines(
                 "blocked_by": gate["blocked_by"],
             }
         )
+    # Machines that are actually doing something first. A fleet accumulates
+    # long-dead rows that are still flagged listed, and sorting by id buries
+    # the four boxes anyone cares about under thirty that stopped answering
+    # days ago.
+    out.sort(key=lambda m: (m["online"], m["gpus_rented"] > 0, m["id"]), reverse=True)
     return {"machines": out, "count": len(out)}
 
 

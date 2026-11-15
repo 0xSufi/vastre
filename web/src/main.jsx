@@ -4,12 +4,14 @@ import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation } from "re
 
 import "./styles.css";
 import { AccountProvider, useAccount } from "./lib/account.jsx";
+import { AdminProvider, useAdmin } from "./lib/admin.jsx";
 import SearchPage from "./pages/SearchPage.jsx";
 import InstancesPage from "./pages/InstancesPage.jsx";
 import InstanceDetailPage from "./pages/InstanceDetailPage.jsx";
 import BillingPage from "./pages/BillingPage.jsx";
 import MachinesPage from "./pages/MachinesPage.jsx";
 import KeyPage from "./pages/KeyPage.jsx";
+import AdminPage from "./pages/AdminPage.jsx";
 import { usd } from "./lib/api.js";
 
 function SetupBanner() {
@@ -31,6 +33,7 @@ function SetupBanner() {
 
 function Nav() {
   const { me } = useAccount();
+  const { grant } = useAdmin();
   return (
     <nav className="nav">
       <NavLink to="/create" className="brand" aria-label="vastre home">
@@ -42,6 +45,13 @@ function Nav() {
       <NavLink to="/billing">Billing</NavLink>
       <NavLink to="/machines">Fleet</NavLink>
       <NavLink to="/key">API key</NavLink>
+      {/* Only an admin ever sees this. The API 404s the whole surface for
+          everyone else, and the nav has to keep that promise. */}
+      {grant ? (
+        <NavLink to="/admin" className="nav-admin">
+          Operations
+        </NavLink>
+      ) : null}
       <span className="spacer" />
       {me ? (
         <span className="balance">{usd(me.credit, 6)} credit</span>
@@ -67,20 +77,23 @@ function App() {
   return (
     <BrowserRouter>
       <AccountProvider>
-        <Nav />
-        <SetupBanner />
-        <div className="wrap">
-          <Routes>
-            <Route path="/" element={<Navigate to="/create" replace />} />
-            <Route path="/create" element={<SearchPage />} />
-            <Route path="/instances" element={<InstancesPage />} />
-            <Route path="/instances/:id" element={<InstanceDetailPage />} />
-            <Route path="/billing" element={<BillingPage />} />
-            <Route path="/machines" element={<MachinesPage />} />
-            <Route path="/key" element={<KeyPage />} />
-          </Routes>
-        </div>
-        <Footer />
+        <AdminProvider>
+          <Nav />
+          <SetupBanner />
+          <div className="wrap">
+            <Routes>
+              <Route path="/" element={<Navigate to="/create" replace />} />
+              <Route path="/create" element={<SearchPage />} />
+              <Route path="/instances" element={<InstancesPage />} />
+              <Route path="/instances/:id" element={<InstanceDetailPage />} />
+              <Route path="/billing" element={<BillingPage />} />
+              <Route path="/machines" element={<MachinesPage />} />
+              <Route path="/key" element={<KeyPage />} />
+              <Route path="/admin" element={<AdminPage />} />
+            </Routes>
+          </div>
+          <Footer />
+        </AdminProvider>
       </AccountProvider>
     </BrowserRouter>
   );

@@ -559,8 +559,7 @@ def test_a_genuinely_idle_instance_is_found_with_what_it_burned(env):
     row = admin_ops.idle_burn(db)[0]
     assert row["known_idle"] is True
     assert row["renter"] == "renter@x"
-    # Two hours at $0.50/hr.
-    assert row["burned_while_idle"] == pytest.approx(1.0, abs=0.01)
+    assert row["cost_per_idle_hour"] == 0.5
 
 
 def test_a_busy_instance_is_not_flagged(env):
@@ -602,6 +601,69 @@ def test_an_offline_host_still_billing_is_an_orphan(env):
     rows = admin_ops.orphans(db)
     assert len(rows) == 1
     assert "host offline" in rows[0]["why"]
+    assert rows[0]["severity"] == "critical"
+
+
+def test_a_rental_the_host_never_acknowledged_is_the_worst_orphan(env):
+    """Taken from a live one: instance 38 on spark, status NULL for 5 minutes.
+
+    NULL matched none of the named statuses, so the first version of this
+    detector reported nothing while a renter was billing storage against a
+    container that did not exist.
+    """
+    db, inst = env["db"], env["inst"]
+    inst.actual_status = None
+    inst.intended_status = "running"
+    inst.created_at = _now() - dt.timedelta(minutes=30)
+    db.flush()
+    rows = admin_ops.orphans(db)
+    assert len(rows) == 1
+    assert rows[0]["severity"] == "critical"
+    assert "never acknowledged" in rows[0]["why"]
+
+
+def test_a_cold_image_pull_is_not_yet_an_orphan(env):
+    """A multi-gigabyte pull looks exactly like a host that never answered.
+
+    Accusing it would mean an operator killing rentals that were about to work.
+    """
+    db, inst = env["db"], env["inst"]
+    inst.actual_status = None
+    inst.intended_status = "running"
+    inst.created_at = _now() - dt.timedelta(minutes=3)
+    db.flush()
+    assert admin_ops.orphans(db) == []
+
+
+def test_a_quiet_host_mid_creation_is_flagged_to_watch_not_to_act(env):
+    """The state that hid a real bug: the agent blocks on docker run, so the
+    heartbeat stops for the whole pull and the host reads as offline."""
+    db, inst = env["db"], env["inst"]
+    inst.actual_status = None
+    inst.intended_status = "running"
+    inst.created_at = _now() - dt.timedelta(minutes=3)
+    env["machine"].last_heartbeat = _now() - dt.timedelta(minutes=3)
+    db.flush()
+    rows = admin_ops.orphans(db)
+    assert len(rows) == 1
+    assert rows[0]["severity"] == "watch", "a pull in progress is not yet a fault"
+
+
+def test_orphans_are_ordered_worst_first(env):
+    db, host = env["db"], env["host"]
+    other = Machine(host_id=host.id, hostname="box2", gpu_name="RTX 4090",
+                    num_gpus=1, last_heartbeat=_now())
+    db.add(other)
+    db.flush()
+    db.add(Instance(renter_id=env["renter"].id, machine_id=other.id, num_gpus=1,
+                    image="x", actual_status="exited", intended_status="running",
+                    created_at=_now() - dt.timedelta(hours=1),
+                    cost_storage=Decimal("0.10")))
+    env["inst"].actual_status = None
+    env["inst"].created_at = _now() - dt.timedelta(hours=1)
+    db.flush()
+    rows = admin_ops.orphans(db)
+    assert [r["severity"] for r in rows] == ["critical", "warn"]
 
 
 # ============================================================ market gating ==
@@ -730,3 +792,24 @@ def test_platform_stats_report_live_burn(api):
     assert body["burn_rate_hourly"] == 0.5
     assert body["machines_online"] == 1
     assert body["gpus_rented"] == 1
+
+
+def test_idle_burn_never_claims_money_was_already_wasted(env):
+    """A single sample says the GPU is quiet now, not that it always was.
+
+    The first version multiplied the whole uptime by the hourly rate and
+    labelled the product "burned while idle" — presenting a guess as a
+    measurement. A real rental was flagged that way twenty minutes into an
+    install that had been using the CPU the entire time.
+    """
+    db, inst = env["db"], env["inst"]
+    inst.gpu_util_pct = 0.0
+    inst.util_at = _now()
+    db.flush()
+    row = admin_ops.idle_burn(db)[0]
+
+    # What it reports about money: what has actually been billed, and what a
+    # further hour would cost. Never a retrospective waste figure.
+    assert row["spent"] == pytest.approx(1.0)
+    assert row["cost_per_idle_hour"] == 0.5
+    assert not any("burn" in k or "wasted" in k for k in row)

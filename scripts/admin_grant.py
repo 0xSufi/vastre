@@ -87,10 +87,15 @@ def main() -> int:
     p.add_argument("--note", default=None, help="why this person has admin")
     args = p.parse_args()
 
-    # The admin tables may not exist yet on a deployment that predates them.
+    # The admin tables may not exist yet on a deployment that predates them,
+    # and this script is the one tool that runs before the API ever starts —
+    # so it applies the same schema fixes startup would.
     Base.metadata.create_all(
         engine, tables=[AdminGrant.__table__, AdminAudit.__table__]
     )
+    from app.main import ensure_columns  # noqa: E402
+
+    ensure_columns(engine)
 
     db = SessionLocal()
     try:

@@ -1,6 +1,9 @@
 PY ?= .venv/bin/python
 PIP ?= .venv/bin/pip
 API ?= http://localhost:8000
+# The compose database as seen from the host. Inside compose it is db:5432;
+# out here it is whatever port 5432 was published on.
+DB_URL ?= postgresql+psycopg://vast:vast@localhost:$(or $(DB_PORT),55432)/vast
 
 # Compose ships either as the `docker compose` plugin (v2) or the standalone
 # `docker-compose` binary (v1). Pick whichever this machine actually has.
@@ -126,10 +129,10 @@ shots:
 # WRITE=1 allows mutations; the default grant can only look.
 admin-grant:
 	@test -n "$(EMAIL)" || { echo "usage: make admin-grant EMAIL=you@example.com [WRITE=1]"; exit 2; }
-	$(PY) scripts/admin_grant.py $(EMAIL) $(if $(WRITE),--write,)
+	DATABASE_URL=$(DB_URL) $(PY) scripts/admin_grant.py $(EMAIL) $(if $(WRITE),--write,)
 
 admin-list:
-	$(PY) scripts/admin_grant.py --list
+	DATABASE_URL=$(DB_URL) $(PY) scripts/admin_grant.py --list
 
 down:
 	-$(COMPOSE) down -v

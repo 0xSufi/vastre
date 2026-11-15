@@ -10,6 +10,8 @@ Kept out of the route layer so they can be tested against a session directly.
 import datetime as dt
 from decimal import Decimal
 
+from sqlalchemy import func
+
 from .models import Instance, Ledger, Machine, User, Volume
 
 # A rental is suspicious once it has been running long enough to have started
@@ -41,6 +43,24 @@ def _f(x) -> float:
     return float(Decimal(x or 0))
 
 
+def _ago(seconds: float | None) -> str:
+    """A duration a person can read at a glance.
+
+    "no heartbeat for 143565s" is technically the same fact as "no heartbeat
+    for 40 hours" and useless at the speed this page is read.
+    """
+    if seconds is None:
+        return "ever"
+    s = int(seconds)
+    if s < 120:
+        return f"{s}s"
+    if s < 5400:
+        return f"{s // 60}m"
+    if s < 172800:
+        return f"{s // 3600}h"
+    return f"{s // 86400}d"
+
+
 # ------------------------------------------------------ why is it not listed --
 def market_gate(db, machine: Machine) -> dict:
     """Why this machine is or is not sellable, naming the failing check.
@@ -54,8 +74,9 @@ def market_gate(db, machine: Machine) -> dict:
     if not machine.online:
         age = _age(machine.last_heartbeat)
         reasons.append(
-            "offline: no heartbeat"
-            + (f" for {int(age)}s" if age is not None else " ever")
+            f"offline: no heartbeat for {_ago(age)}"
+            if age is not None
+            else "offline: never sent a heartbeat"
         )
     if not machine.verified:
         unmet = unmet_requirements(machine)
@@ -112,7 +133,6 @@ def idle_burn(db, grace_seconds: int = IDLE_GRACE_SECONDS) -> list[dict]:
 
         machine = db.get(Machine, inst.machine_id)
         renter = db.get(User, inst.renter_id)
-        wasted_hours = running_for / 3600
         rows.append(
             {
                 "instance_id": inst.id,
@@ -133,48 +153,82 @@ def idle_burn(db, grace_seconds: int = IDLE_GRACE_SECONDS) -> list[dict]:
                 "holds_gpu_memory": bool(mem_mb) and not stale,
                 "dph": _f(inst.dph_locked),
                 "spent": _f(inst.cost_compute) + _f(inst.cost_storage),
-                "burned_while_idle": round(_f(inst.dph_locked) * wasted_hours, 6),
+                # What an hour of continued idleness would cost, if it is
+                # idle. Deliberately not "money already wasted": a single
+                # sample says the GPU is quiet now, not that it has been quiet
+                # since it started, and multiplying the whole uptime by the
+                # rate would present a guess as a measurement.
+                "cost_per_idle_hour": _f(inst.dph_locked),
             }
         )
-    # Worst offenders first: what an operator wants to act on.
-    rows.sort(key=lambda r: (r["known_idle"], r["burned_while_idle"]), reverse=True)
+    # Worst offenders first: known-idle before unknown, and among those the
+    # expensive ones, since that is where an operator's attention is worth most.
+    rows.sort(key=lambda r: (r["known_idle"], r["cost_per_idle_hour"]), reverse=True)
     return rows
+
+
+# How long a rental may sit unacknowledged before it counts as stuck. Long
+# enough to cover a cold multi-gigabyte image pull, which is normal and not a
+# fault; short enough that a renter is not billing storage for an hour against
+# a container that was never created.
+UNACKNOWLEDGED_GRACE_SECONDS = 10 * 60
 
 
 def orphans(db) -> list[dict]:
     """Contracts billing with nothing behind them.
 
-    An instance the control plane thinks is live but whose agent has stopped
-    reporting is charging the renter for a container that may not exist.
+    Four ways a rental ends up costing money with no container to show for it,
+    ordered by how badly the renter is being treated. The first is the worst
+    and was the one initially missed: an instance the host never acknowledged
+    at all has `actual_status` of NULL, which matched none of the named states.
     """
     out = []
     for inst in db.query(Instance).filter(Instance.destroyed_at.is_(None)).all():
         machine = db.get(Machine, inst.machine_id)
         if machine is None:
-            out.append({"instance_id": inst.id, "why": "machine row is gone"})
+            out.append(
+                {
+                    "instance_id": inst.id,
+                    "machine_id": inst.machine_id,
+                    "hostname": None,
+                    "why": "the machine row this contract points at is gone",
+                    "status": inst.actual_status,
+                    "severity": "critical",
+                    "spent": _f(inst.cost_compute) + _f(inst.cost_storage),
+                }
+            )
             continue
-        if not machine.online and inst.actual_status in ("running", "loading"):
-            out.append(
-                {
-                    "instance_id": inst.id,
-                    "machine_id": machine.id,
-                    "hostname": machine.hostname,
-                    "why": "host offline but the contract still bills storage",
-                    "status": inst.actual_status,
-                    "spent": _f(inst.cost_compute) + _f(inst.cost_storage),
-                }
-            )
+
+        age = _age(inst.created_at) or 0
+        row = {
+            "instance_id": inst.id,
+            "machine_id": machine.id,
+            "hostname": machine.hostname,
+            "status": inst.actual_status,
+            "age_seconds": int(age),
+            "spent": _f(inst.cost_compute) + _f(inst.cost_storage),
+        }
+
+        if inst.actual_status is None and inst.intended_status == "running":
+            # Never picked up. Before the grace period this is an image pull,
+            # which is legitimate; after it, the host is not coming.
+            if age > UNACKNOWLEDGED_GRACE_SECONDS:
+                out.append({**row, "severity": "critical",
+                            "why": "the host never acknowledged this rental, "
+                                   "and it has been billing storage since"})
+            elif not machine.online:
+                out.append({**row, "severity": "watch",
+                            "why": "being created; the host has gone quiet, "
+                                   "which a long image pull also looks like"})
+        elif not machine.online and inst.actual_status in ("running", "loading"):
+            out.append({**row, "severity": "critical",
+                        "why": "host offline but the contract still bills storage"})
         elif inst.actual_status in ("unknown", "exited") and inst.bills_storage:
-            out.append(
-                {
-                    "instance_id": inst.id,
-                    "machine_id": machine.id,
-                    "hostname": machine.hostname,
-                    "why": f"status {inst.actual_status}, still accruing storage",
-                    "status": inst.actual_status,
-                    "spent": _f(inst.cost_compute) + _f(inst.cost_storage),
-                }
-            )
+            out.append({**row, "severity": "warn",
+                        "why": f"status {inst.actual_status}, still accruing storage"})
+
+    rank = {"critical": 0, "warn": 1, "watch": 2}
+    out.sort(key=lambda r: (rank.get(r["severity"], 9), -r["spent"]))
     return out
 
 
@@ -241,27 +295,51 @@ def ledger_integrity(db) -> dict:
 
     The product's central claim. Asserting it in a test proves it for fixtures;
     asserting it here proves it for whatever actually happened in production.
+
+    Summed in the database rather than in Python. This ledger passed a million
+    rows during ordinary use, and pulling them all back to add them up took the
+    request past a minute — the check that proves the books are sound must not
+    be the thing that takes the site down. Postgres sums NUMERIC exactly, so
+    nothing is given up by moving the arithmetic there.
     """
-    sums: dict[int, Decimal] = {}
-    for row in db.query(Ledger).filter(Ledger.instance_id.isnot(None)).all():
-        sums[row.instance_id] = sums.get(row.instance_id, Decimal(0)) + Decimal(row.amount)
-    bad = {iid: float(total) for iid, total in sums.items() if total != 0}
+    rows = (
+        db.query(Ledger.instance_id, func.sum(Ledger.amount).label("total"))
+        .filter(Ledger.instance_id.isnot(None))
+        .group_by(Ledger.instance_id)
+        .all()
+    )
+    bad = {r.instance_id: float(r.total) for r in rows if Decimal(r.total or 0) != 0}
     return {
-        "instances_checked": len(sums),
+        "instances_checked": len(rows),
         "balanced": not bad,
         "imbalanced": bad,
     }
 
 
+def _ledger_totals(db, user_id: int | None = None) -> dict[tuple[str, str], Decimal]:
+    """Sum the ledger grouped by (party, kind), in the database.
+
+    One row per group instead of one row per entry. Every caller here wants
+    totals, and this ledger is large enough that the difference is the
+    difference between a working page and a timeout.
+    """
+    q = db.query(Ledger.party, Ledger.kind, func.sum(Ledger.amount).label("total"))
+    if user_id is not None:
+        q = q.filter(Ledger.user_id == user_id)
+    return {(r.party, r.kind): Decimal(r.total or 0) for r in q.group_by(Ledger.party, Ledger.kind)}
+
+
 def platform_stats(db) -> dict:
     """GMV, take and burn rate across every tenant."""
-    gmv = Decimal(0)
-    take = Decimal(0)
-    for row in db.query(Ledger).all():
-        if row.party == "renter" and row.kind not in NOT_REVENUE:
-            gmv += -Decimal(row.amount)
-        elif row.party == "platform":
-            take += Decimal(row.amount)
+    totals = _ledger_totals(db)
+    gmv = -sum(
+        (v for (party, kind), v in totals.items()
+         if party == "renter" and kind not in NOT_REVENUE),
+        Decimal(0),
+    )
+    take = sum(
+        (v for (party, _), v in totals.items() if party == "platform"), Decimal(0)
+    )
 
     live = (
         db.query(Instance)
@@ -294,15 +372,15 @@ def user_detail(db, user: User) -> dict:
         .filter(Instance.renter_id == user.id, Instance.destroyed_at.is_(None))
         .all()
     )
-    entries = db.query(Ledger).filter(Ledger.user_id == user.id).all()
-    spent = sum(
-        -Decimal(e.amount)
-        for e in entries
-        if e.party == "renter" and e.kind not in NOT_REVENUE
+    totals = _ledger_totals(db, user.id)
+    spent = -sum(
+        (v for (party, kind), v in totals.items()
+         if party == "renter" and kind not in NOT_REVENUE),
+        Decimal(0),
     )
-    topped = sum(Decimal(e.amount) for e in entries if e.kind == "topup")
-    adjusted = sum(Decimal(e.amount) for e in entries if e.kind == "adjust")
-    earned = sum(Decimal(e.amount) for e in entries if e.party == "host")
+    topped = sum((v for (_, kind), v in totals.items() if kind == "topup"), Decimal(0))
+    adjusted = sum((v for (_, kind), v in totals.items() if kind == "adjust"), Decimal(0))
+    earned = sum((v for (party, _), v in totals.items() if party == "host"), Decimal(0))
     return {
         "id": user.id,
         "email": user.email,

@@ -101,6 +101,15 @@ _ADDED_COLUMNS = [
 ]
 
 
+# Columns whose NOT NULL was dropped after the table shipped. create_all() will
+# not relax a constraint on an existing table, and DROP NOT NULL is a no-op when
+# the column is already nullable, so this is safe to run on every startup.
+_RELAXED_COLUMNS = [
+    # An admin action taken from a shell has no account behind it.
+    ("admin_audit", "actor_id"),
+]
+
+
 def ensure_columns(bind):
     if bind.dialect.name != "postgresql":
         return
@@ -110,6 +119,10 @@ def ensure_columns(bind):
         for table, column, ddl in _ADDED_COLUMNS:
             conn.execute(
                 text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {ddl}")
+            )
+        for table, column in _RELAXED_COLUMNS:
+            conn.execute(
+                text(f"ALTER TABLE {table} ALTER COLUMN {column} DROP NOT NULL")
             )
 
 
