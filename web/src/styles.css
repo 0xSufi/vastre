@@ -617,3 +617,7 @@ textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3
 /* These two carry no table, so they pad normally. */
 .attention, .all-clear { padding: 16px 18px; }
 .attention > .admin-h3 { padding: 0; }
+
+/* A <label> uppercases its contents, which is right for "REASON" and wrong for
+   a sentence explaining who reads the field later. */
+.modal-hint { text-transform: none; letter-spacing: 0; font-weight: 400; }

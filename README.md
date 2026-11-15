@@ -363,15 +363,28 @@ What the pages actually answer:
 | Audit log | what operators did, why, and the before/after of each change — readable by read-only admins, because oversight only the powerful can perform is not oversight |
 | Access | who has admin, who granted it, and revocation that refuses to lock out the last write-capable admin |
 
-**Quiet GPUs is a reading, not a verdict.** A utilisation sample says the GPU is
-idle *now*; it does not say the rental has been idle since it started. An
-install pegs the CPU for twenty minutes and leaves the GPU at zero the whole
-time — a live rental was flagged exactly that way during testing. So instances
-younger than 15 minutes are never listed, a sample older than 60s is discarded
-rather than believed, a `NULL` stays *unknown* rather than becoming *idle*, and
-the page never claims a retrospective "money wasted" figure it cannot measure.
-GPU memory held at 0% utilisation is reported separately from an empty GPU,
-because a blocked process and an abandoned one need different responses.
+**Idleness is measured, not inferred from uptime.** The obvious design — flag
+anything at 0% that has been up a while — is wrong, and the live fleet proved
+it: a FieldForge bootstrap spends twenty minutes on `apt` and `pip` with the GPU
+at zero, and an early version flagged a real rental as idle with a Destroy
+button beside it.
+
+So the daemon maintains `Instance.idle_since` on every sample: any GPU activity
+at all clears it, and it is only set while utilisation stays at or below 5%. An
+install that occasionally touches CUDA therefore reads as *barely idle* no
+matter how long it has been running, while a rental doing nothing accumulates a
+real, continuous idle duration. Twenty minutes of that is what gets flagged.
+
+Three more rules keep it honest. A sample older than 60s is discarded rather
+than believed, because the agent may have stopped reporting. A `NULL` stays
+*unknown* and never becomes *idle*, because an older agent and a sleeping GPU
+look identical from here. And a rental that is quiet but not yet past the window
+is shown as **quiet** rather than idle — visible to watch, not to act on. Only
+once idleness is measured does the console state a money-wasted figure, because
+before that it would be a guess wearing a decimal point.
+
+GPU memory held at 0% utilisation is reported separately from an empty GPU: a
+blocked process and an abandoned one need different responses.
 
 ## Not built
 
@@ -389,12 +402,10 @@ were deliberately cut to reach a working loop.
 - The metering sweep loads every live instance each tick. Fine for hundreds,
   not for hundreds of thousands.
 - Agent state lives in one JSON file; there is no crash-consistency story.
-- Idle detection reads a single utilisation sample, so it can tell you a GPU is
-  quiet now but not that it has been quiet for an hour. Distinguishing a long
-  install from an abandoned rental properly needs sustained-idle tracking — a
-  timestamp of when utilisation last crossed the threshold — which the agent
-  does not yet report. Until then the console presents it as a reading to check
-  rather than a verdict to act on.
+- Idle detection needs the agent to be reporting utilisation. A host running an
+  older agent, or one without `nvidia-smi`, reports nothing — which the console
+  shows as *unknown*, never as idle, but it does mean part of the fleet cannot
+  be checked.
 - Reliability is a static 1.0, not measured from observed uptime, so the
   reliability filter is currently decorative.
 - `docker compose` v2 is required. Legacy `docker-compose` v1.29 cannot run this

@@ -647,25 +647,26 @@ def list_instances(
 
 @router.get("/idle/")
 def idle(
-    grace_seconds: int = Query(admin_ops.IDLE_GRACE_SECONDS),
+    idle_for_seconds: int = Query(admin_ops.IDLE_FOR_SECONDS),
     actor: User = Depends(admin),
     db: Session = Depends(get_db),
 ):
-    """Rentals billing while their GPU sits at zero.
+    """Rentals whose GPU has been doing nothing long enough to mean it.
 
-    `known_idle` is only true when the agent has actually reported utilisation.
-    An instance with no reading is listed but not accused — the whole point of
-    the grace period and the null is that "we cannot see it working" and "it is
-    not working" are different claims.
+    `known_idle` requires measured, continuous idleness — any GPU activity
+    resets the clock, so a twenty-minute install never qualifies. An instance
+    with no reading is listed but never accused: "we cannot see it working" and
+    "it is not working" are different claims and the API keeps them apart.
     """
-    rows = admin_ops.idle_burn(db, grace_seconds)
+    rows = admin_ops.idle_burn(db, idle_for_seconds)
     return {
         "instances": rows,
         "count": len(rows),
         "known_idle": sum(1 for r in rows if r["known_idle"]),
         "no_telemetry": sum(1 for r in rows if r["gpu_util_pct"] is None),
+        "wasted_total": round(sum(r["wasted"] or 0 for r in rows), 6),
         "threshold_pct": admin_ops.IDLE_GPU_PERCENT,
-        "grace_seconds": grace_seconds,
+        "idle_for_seconds": idle_for_seconds,
     }
 
 

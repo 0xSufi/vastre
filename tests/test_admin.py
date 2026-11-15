@@ -515,18 +515,78 @@ def test_ledger_integrity_catches_an_unbalanced_instance(env):
 
 
 # ================================================================ idle burn ==
-def test_a_freshly_started_instance_is_never_accused(env):
-    """Installing a large wheel looks exactly like idling from outside.
+def _sample(inst, util, *, idle_minutes=None, mem=None, at=None):
+    """Write what the daemon route would have written for a GPU sample."""
+    inst.gpu_util_pct = util
+    inst.gpu_mem_mb = mem
+    inst.util_at = at or _now()
+    inst.idle_since = (
+        None if idle_minutes is None else _now() - dt.timedelta(minutes=idle_minutes)
+    )
 
-    A proof run here was nearly killed for being at 0% four minutes in, while
-    it was still running pip install. The grace period is that lesson.
+
+def test_a_long_install_is_never_called_idle(env):
+    """The case that made this rewrite necessary.
+
+    A FieldForge bootstrap spends twenty minutes on apt and pip with the GPU at
+    zero. A live rental was flagged as idle for exactly that reason, with a
+    Destroy button beside it. Any GPU activity resets `idle_since`, so an
+    install that occasionally touches CUDA reads as barely idle no matter how
+    long it has been running.
     """
     db, inst = env["db"], env["inst"]
-    inst.started_at = _now() - dt.timedelta(minutes=2)
-    inst.gpu_util_pct = 0.0
-    inst.util_at = _now()
+    inst.started_at = _now() - dt.timedelta(minutes=45)
+    _sample(inst, 1.0, idle_minutes=2)  # quiet right now, but only just
     db.flush()
-    assert admin_ops.idle_burn(db) == []
+    row = admin_ops.idle_burn(db)[0]
+    assert row["quiet_now"] is True
+    assert row["known_idle"] is False, "45 minutes of uptime is not 45 minutes idle"
+    assert row["idle_seconds"] < 200
+
+
+def test_a_genuinely_abandoned_rental_is_found(env):
+    db, inst = env["db"], env["inst"]
+    _sample(inst, 0.0, idle_minutes=90)
+    db.flush()
+    row = admin_ops.idle_burn(db)[0]
+    assert row["known_idle"] is True
+    assert row["renter"] == "renter@x"
+    assert row["idle_seconds"] == pytest.approx(5400, abs=30)
+    # 90 minutes at $0.50/hr, and this figure is now measured rather than
+    # inferred from uptime, so it is safe to state.
+    assert row["wasted"] == pytest.approx(0.75, abs=0.01)
+
+
+def test_idleness_is_measured_not_inferred_from_uptime(env):
+    """Two instances, same uptime, opposite verdicts.
+
+    Nothing about how long a rental has existed says whether it is working.
+    """
+    db = env["db"]
+    busy, abandoned = env["inst"], Instance(
+        renter_id=env["renter"].id, machine_id=env["machine"].id, num_gpus=1,
+        image="x", dph_locked=Decimal("0.50"), actual_status="running",
+        started_at=_now() - dt.timedelta(hours=2),
+    )
+    db.add(abandoned)
+    _sample(busy, 96.0)                          # working
+    db.flush()
+    _sample(abandoned, 0.0, idle_minutes=115)    # not
+    db.flush()
+
+    rows = {r["instance_id"]: r for r in admin_ops.idle_burn(db)}
+    assert busy.id not in rows, "a busy GPU should not be listed at all"
+    assert rows[abandoned.id]["known_idle"] is True
+
+
+def test_quiet_but_not_yet_long_enough_is_listed_without_accusation(env):
+    """Visible, so an operator can watch it; not accused, so nobody acts."""
+    db, inst = env["db"], env["inst"]
+    _sample(inst, 0.0, idle_minutes=5)
+    db.flush()
+    row = admin_ops.idle_burn(db)[0]
+    assert row["quiet_now"] is True
+    assert row["known_idle"] is False
 
 
 def test_no_telemetry_is_unknown_not_idle(env):
@@ -534,48 +594,37 @@ def test_no_telemetry_is_unknown_not_idle(env):
     db, inst = env["db"], env["inst"]
     inst.gpu_util_pct = None
     inst.util_at = None
+    inst.idle_since = None
     db.flush()
     row = admin_ops.idle_burn(db)[0]
     assert row["gpu_util_pct"] is None
     assert row["known_idle"] is False, "absence of data is not evidence of idleness"
+    assert row["wasted"] is None
 
 
 def test_a_stale_reading_is_discarded(env):
     """A reading from ten minutes ago does not describe the present."""
     db, inst = env["db"], env["inst"]
-    inst.gpu_util_pct = 0.0
-    inst.util_at = _now() - dt.timedelta(minutes=10)
+    _sample(inst, 0.0, idle_minutes=90, at=_now() - dt.timedelta(minutes=10))
     db.flush()
     row = admin_ops.idle_burn(db)[0]
-    assert row["known_idle"] is False
+    assert row["known_idle"] is False, "a stale sample cannot convict"
+    assert row["gpu_util_pct"] is None
     assert row["sample_age_seconds"] >= 600
 
 
-def test_a_genuinely_idle_instance_is_found_with_what_it_burned(env):
+def test_a_freshly_started_instance_is_never_judged(env):
     db, inst = env["db"], env["inst"]
-    inst.gpu_util_pct = 0.0
-    inst.util_at = _now()
+    inst.started_at = _now() - dt.timedelta(seconds=30)
+    _sample(inst, 0.0, idle_minutes=0)
     db.flush()
-    row = admin_ops.idle_burn(db)[0]
-    assert row["known_idle"] is True
-    assert row["renter"] == "renter@x"
-    assert row["cost_per_idle_hour"] == 0.5
-
-
-def test_a_busy_instance_is_not_flagged(env):
-    db, inst = env["db"], env["inst"]
-    inst.gpu_util_pct = 97.0
-    inst.util_at = _now()
-    db.flush()
-    assert admin_ops.idle_burn(db)[0]["known_idle"] is False
+    assert admin_ops.idle_burn(db) == []
 
 
 def test_memory_held_at_zero_percent_is_distinguished(env):
     """A blocked process and an empty GPU need different responses."""
     db, inst = env["db"], env["inst"]
-    inst.gpu_util_pct = 0.0
-    inst.gpu_mem_mb = 18000
-    inst.util_at = _now()
+    _sample(inst, 0.0, idle_minutes=90, mem=18000)
     db.flush()
     row = admin_ops.idle_burn(db)[0]
     assert row["known_idle"] is True
@@ -583,13 +632,24 @@ def test_memory_held_at_zero_percent_is_distinguished(env):
 
 
 def test_unknown_status_is_not_idle(env):
-    """f6's agent restart left a live instance in 'unknown'. It was working."""
+    """An agent restart left a live instance in 'unknown'. It was working."""
     db, inst = env["db"], env["inst"]
     inst.actual_status = "unknown"
-    inst.gpu_util_pct = 0.0
-    inst.util_at = _now()
+    _sample(inst, 0.0, idle_minutes=90)
     db.flush()
     assert admin_ops.idle_burn(db) == []
+
+
+def test_threshold_matches_the_write_side(env):
+    """`idle_since` is maintained in routes/daemon.py against its own constant.
+
+    The two are duplicated deliberately — a route importing the admin package
+    would point the dependency the wrong way — so something has to notice if
+    they drift apart.
+    """
+    from app.routes import daemon
+
+    assert daemon.IDLE_GPU_PERCENT == admin_ops.IDLE_GPU_PERCENT
 
 
 # =================================================================== orphans ==
@@ -794,22 +854,28 @@ def test_platform_stats_report_live_burn(api):
     assert body["gpus_rented"] == 1
 
 
-def test_idle_burn_never_claims_money_was_already_wasted(env):
-    """A single sample says the GPU is quiet now, not that it always was.
+def test_waste_is_only_reported_when_idleness_was_actually_measured(env):
+    """The distinction the first version of this got wrong.
 
-    The first version multiplied the whole uptime by the hourly rate and
-    labelled the product "burned while idle" — presenting a guess as a
-    measurement. A real rental was flagged that way twenty minutes into an
-    install that had been using the CPU the entire time.
+    It multiplied total uptime by the hourly rate and called the product
+    "burned while idle" — a guess presented as a measurement, which flagged a
+    live rental twenty minutes into an install. A waste figure is only
+    honest when it comes from measured continuous idleness, so when there is
+    no such measurement there is no figure.
     """
     db, inst = env["db"], env["inst"]
-    inst.gpu_util_pct = 0.0
-    inst.util_at = _now()
+
+    # No telemetry: nothing is claimed.
+    inst.gpu_util_pct = None
+    inst.util_at = None
+    inst.idle_since = None
+    db.flush()
+    assert admin_ops.idle_burn(db)[0]["wasted"] is None
+
+    # Measured: the figure is the rate times the measured idle time, and
+    # nothing to do with how long the instance has been running.
+    _sample(inst, 0.0, idle_minutes=30)
     db.flush()
     row = admin_ops.idle_burn(db)[0]
-
-    # What it reports about money: what has actually been billed, and what a
-    # further hour would cost. Never a retrospective waste figure.
-    assert row["spent"] == pytest.approx(1.0)
-    assert row["cost_per_idle_hour"] == 0.5
-    assert not any("burn" in k or "wasted" in k for k in row)
+    assert row["running_seconds"] == pytest.approx(7200, abs=30)  # 2h uptime
+    assert row["wasted"] == pytest.approx(0.25, abs=0.01)         # 30m × $0.50/hr

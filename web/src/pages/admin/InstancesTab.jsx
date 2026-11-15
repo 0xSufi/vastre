@@ -92,8 +92,10 @@ export default function InstancesTab({ readOnly }) {
           {idle.data ? (
             <>
               {" "}
-              Listed after {Math.round(idle.data.grace_seconds / 60)} minutes of
-              uptime, at or below {idle.data.threshold_pct}% utilisation.
+              Flagged after {Math.round(idle.data.idle_for_seconds / 60)} minutes
+              of <i>continuous</i> idleness at or below {idle.data.threshold_pct}%
+              — any GPU work at all resets the clock, so a long install never
+              qualifies no matter how long it runs.
               {idle.data.no_telemetry > 0 ? (
                 <>
                   {" "}
@@ -105,10 +107,8 @@ export default function InstancesTab({ readOnly }) {
               ) : null}
             </>
           ) : null}{" "}
-          <b>This is a reading, not a verdict.</b> It says the GPU is quiet right
-          now, not that it has been quiet since the rental started — an install
-          pegs the CPU for twenty minutes and leaves the GPU at zero the whole
-          time. Look before acting.
+          Rows without a confirmed idle stretch are shown as <b>quiet</b> rather
+          than idle: worth watching, not worth acting on.
         </p>
         <div className="scroll">
           <table className="table">
@@ -119,8 +119,8 @@ export default function InstancesTab({ readOnly }) {
                 <th>Machine</th>
                 <th className="num">Uptime</th>
                 <th className="num">GPU</th>
-                <th className="num">Spent</th>
-                <th className="num">If idle</th>
+                <th className="num">Idle for</th>
+                <th className="num">Wasted</th>
                 <th />
               </tr>
             </thead>
@@ -141,8 +141,23 @@ export default function InstancesTab({ readOnly }) {
                   <td className="num">
                     <UtilCell row={r} />
                   </td>
-                  <td className="num">{usd(r.spent, 4)}</td>
-                  <td className="num admin-dim">{usd(r.cost_per_idle_hour, 3)}/hr</td>
+                  <td className="num">
+                    {r.known_idle ? (
+                      fmtDur(r.idle_seconds)
+                    ) : (
+                      <span className="pill p-warn">quiet</span>
+                    )}
+                  </td>
+                  <td className="num">
+                    {r.wasted == null ? (
+                      <span className="admin-dim">—</span>
+                    ) : (
+                      <>
+                        {usd(r.wasted, 4)}
+                        <div className="gpu-sub">{usd(r.cost_per_idle_hour, 3)}/hr</div>
+                      </>
+                    )}
+                  </td>
                   <td className="admin-actions">
                     {readOnly ? null : (
                       <>
@@ -170,7 +185,7 @@ export default function InstancesTab({ readOnly }) {
         </div>
         {rows.length === 0 ? (
           <div className="empty">
-            Nothing has been running long enough to judge.
+            Every rented GPU is doing something.
           </div>
         ) : null}
       </div>

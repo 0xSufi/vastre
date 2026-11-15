@@ -112,10 +112,13 @@ function Overview({ onJump }) {
             {knownIdle > 0 ? (
               <li className="sev-warn">
                 <b>
-                  {knownIdle} rental{knownIdle === 1 ? " has" : "s have"} a quiet
-                  GPU right now.
+                  {knownIdle} rental{knownIdle === 1 ? " has" : "s have"} done
+                  nothing on the GPU for over{" "}
+                  {Math.round((idle.data?.idle_for_seconds || 1200) / 60)} minutes.
                 </b>{" "}
-                Worth a look — though an install leaves the GPU at zero too.{" "}
+                {idle.data?.wasted_total
+                  ? `${usd(idle.data.wasted_total, 2)} spent on an idle GPU so far. `
+                  : ""}
                 <button className="linkish" onClick={() => onJump("instances")}>
                   Check them →
                 </button>

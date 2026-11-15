@@ -14,11 +14,23 @@ from sqlalchemy import func
 
 from .models import Instance, Ledger, Machine, User, Volume
 
-# A rental is suspicious once it has been running long enough to have started
-# doing something. Below this, low utilisation just means "still installing" —
-# which is exactly the mistake that nearly cost a real proof run its GPU.
-IDLE_GRACE_SECONDS = 15 * 60
+# How long a GPU must have been continuously quiet before it is worth an
+# operator's attention.
+#
+# This used to be a grace period on *uptime*, which was the wrong measurement.
+# A FieldForge bootstrap spends twenty minutes on apt and pip with the GPU at
+# zero, and a live rental was flagged as idle for exactly that reason. Elapsed
+# uptime cannot tell a long install from an abandoned rental; continuous
+# idleness can, because any work at all resets the clock.
+IDLE_FOR_SECONDS = 20 * 60
+# Must match the write-side threshold in routes/daemon.py, which is what
+# actually maintains `idle_since`. Duplicated rather than imported: a route
+# importing the admin package would point the dependency the wrong way.
 IDLE_GPU_PERCENT = 5.0
+# Nothing is judged in its first minutes regardless. An instance that has only
+# just started has no meaningful idle history yet, and the container may still
+# be starting its process.
+MIN_UPTIME_SECONDS = 3 * 60
 # Heartbeats are ~10s apart. A utilisation reading older than this describes
 # the past, so it is discarded rather than believed.
 STALE_SAMPLE_SECONDS = 60
@@ -95,21 +107,26 @@ def market_gate(db, machine: Machine) -> dict:
 
 
 # -------------------------------------------------------------- idle burn --
-def idle_burn(db, grace_seconds: int = IDLE_GRACE_SECONDS) -> list[dict]:
-    """Instances billing while their GPU does nothing.
+def idle_burn(db, idle_for_seconds: int = IDLE_FOR_SECONDS) -> list[dict]:
+    """Instances billing while their GPU does nothing — for long enough to mean it.
 
     The meter charges a sleeping GPU exactly like a saturated one, so nothing
     else in the system surfaces this.
 
     Three states, and the distinction between them is the whole point:
 
-      known_idle   the agent sampled recently and the GPU is at zero
-      unknown      no sample, or one too old to stand for the present
-      working      the agent sampled recently and saw load
+      idle       the GPU has been continuously quiet for longer than the window
+      unknown    no sample, or one too old to stand for the present
+      working    sampled recently and either busy, or quiet only briefly
 
     Absence of telemetry is never idleness. An older agent, a host without
     nvidia-smi, and a genuinely sleeping GPU all report nothing, and only one
     of them is doing something wrong.
+
+    `idle_since` is maintained by the daemon route on every sample and reset by
+    any GPU activity at all, so a long install reads as zero minutes idle right
+    up until it finishes — which is what makes this different from timing
+    uptime and hoping.
     """
     rows = []
     live = (
@@ -119,17 +136,27 @@ def idle_burn(db, grace_seconds: int = IDLE_GRACE_SECONDS) -> list[dict]:
     )
     for inst in live:
         running_for = _age(inst.started_at)
-        if running_for is None or running_for < grace_seconds:
-            continue  # still booting or installing; not yet judgeable
+        if running_for is None or running_for < MIN_UPTIME_SECONDS:
+            continue  # no meaningful history yet
 
         util = getattr(inst, "gpu_util_pct", None)
         mem_mb = getattr(inst, "gpu_mem_mb", None)
         sample_age = _age(getattr(inst, "util_at", None))
-        # A reading has to be recent to describe the present. Heartbeats are
-        # ~10s apart, so a minute of silence means the agent stopped sampling.
+        # A reading has to be recent to describe the present. Heartbeats are a
+        # few seconds apart, so a minute of silence means sampling stopped.
         stale = sample_age is None or sample_age > STALE_SAMPLE_SECONDS
         if stale:
             util = None
+
+        idle_for = None if stale else _age(getattr(inst, "idle_since", None))
+        idle = idle_for is not None and idle_for >= idle_for_seconds
+
+        # Quiet, but not for long enough to accuse. Reported only when it is
+        # also the reason the instance appears at all, so the list stays short.
+        quiet_now = util is not None and util <= IDLE_GPU_PERCENT
+        if not idle and not (stale and running_for > idle_for_seconds):
+            if not quiet_now:
+                continue
 
         machine = db.get(Machine, inst.machine_id)
         renter = db.get(User, inst.renter_id)
@@ -146,24 +173,33 @@ def idle_burn(db, grace_seconds: int = IDLE_GRACE_SECONDS) -> list[dict]:
                 "gpu_util_pct": util,
                 "gpu_mem_mb": None if stale else mem_mb,
                 "sample_age_seconds": None if sample_age is None else int(sample_age),
-                "known_idle": util is not None and util <= IDLE_GPU_PERCENT,
+                "quiet_now": quiet_now,
+                "idle_seconds": None if idle_for is None else int(idle_for),
+                # The claim the page is allowed to make. Continuous idleness
+                # past the window, measured, not inferred from uptime.
+                "known_idle": idle,
                 # A process holding GPU memory at 0% util is paused or blocked,
                 # not absent. Worth telling apart from an empty GPU when
                 # deciding whether to contact the renter or just stop it.
                 "holds_gpu_memory": bool(mem_mb) and not stale,
                 "dph": _f(inst.dph_locked),
                 "spent": _f(inst.cost_compute) + _f(inst.cost_storage),
-                # What an hour of continued idleness would cost, if it is
-                # idle. Deliberately not "money already wasted": a single
-                # sample says the GPU is quiet now, not that it has been quiet
-                # since it started, and multiplying the whole uptime by the
-                # rate would present a guess as a measurement.
+                # Now that idleness is measured rather than guessed, this is a
+                # real figure: the rate times how long the GPU has actually
+                # been doing nothing.
+                "wasted": (
+                    None if idle_for is None
+                    else round(_f(inst.dph_locked) * idle_for / 3600, 6)
+                ),
                 "cost_per_idle_hour": _f(inst.dph_locked),
             }
         )
-    # Worst offenders first: known-idle before unknown, and among those the
-    # expensive ones, since that is where an operator's attention is worth most.
-    rows.sort(key=lambda r: (r["known_idle"], r["cost_per_idle_hour"]), reverse=True)
+    # Worst offenders first: confirmed idle before merely quiet, and among
+    # those the ones that have wasted the most.
+    rows.sort(
+        key=lambda r: (r["known_idle"], r["wasted"] or 0, r["cost_per_idle_hour"]),
+        reverse=True,
+    )
     return rows
 
 
