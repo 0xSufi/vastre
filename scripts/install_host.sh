@@ -38,6 +38,29 @@ SRC="${SRC:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 REAL_USER="${SUDO_USER:-root}"
 say() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 
+# A freshly-installed box is usually mid unattended-upgrade, so dpkg is locked
+# for the first few minutes of its life — exactly when someone is onboarding it.
+# Waiting is right; dying and asking a human to retry is not.
+apt_wait() {
+  local waited=0
+  while fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock \
+        /var/lib/dpkg/lock >/dev/null 2>&1; do
+    if [ "$waited" = "0" ]; then
+      echo "waiting for another package manager to finish (unattended-upgrades?)"
+    fi
+    sleep 5
+    waited=$((waited + 5))
+    if [ "$waited" -ge 600 ]; then
+      echo "dpkg still locked after 10 minutes; giving up" >&2
+      return 1
+    fi
+  done
+  [ "$waited" -gt 0 ] && echo "lock released after ${waited}s"
+  return 0
+}
+
+apt_get() { apt_wait || return 1; DEBIAN_FRONTEND=noninteractive apt-get "$@"; }
+
 # ------------------------------------------------------------------ driver --
 say "Checking the NVIDIA driver"
 if ! command -v nvidia-smi >/dev/null 2>&1; then
@@ -54,9 +77,8 @@ if command -v docker >/dev/null 2>&1; then
 else
   # The distro package is preferred: no extra apt source, and it tracks the
   # release the rest of the system was tested against.
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get install -y -qq docker.io
+  apt_get update -qq
+  apt_get install -y -qq docker.io
   echo "installed: $(docker --version)"
 fi
 systemctl enable --now docker >/dev/null 2>&1 || true
@@ -73,8 +95,8 @@ else
   curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
     | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
     > /etc/apt/sources.list.d/nvidia-container-toolkit.list
-  apt-get update -qq
-  apt-get install -y -qq nvidia-container-toolkit
+  apt_get update -qq
+  apt_get install -y -qq nvidia-container-toolkit
   echo "installed: $(nvidia-ctk --version 2>&1 | head -1)"
 fi
 
