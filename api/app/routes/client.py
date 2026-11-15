@@ -662,6 +662,7 @@ def instance_json(inst: Instance, machine: Machine | None = None) -> dict:
         "gpu_util_pct": inst.gpu_util_pct,
         "gpu_mem_mb": inst.gpu_mem_mb,
         "util_at": inst.util_at.isoformat() if inst.util_at else None,
+        "idle_since": inst.idle_since.isoformat() if inst.idle_since else None,
         "dph_total": _f(inst.dph_locked),
         "storage_cost": _f(inst.storage_cost_locked),
         "cost_compute": _f(inst.cost_compute),

@@ -23,6 +23,27 @@ def _now():
     return dt.datetime.now(dt.timezone.utc)
 
 
+# GPU utilisation at or below this reads as idle. Write-side source of truth;
+# the admin console's detector compares against the same number.
+IDLE_GPU_PERCENT = 5.0
+
+
+def record_gpu_sample(inst: Instance, util: float | None, mem: int | None, now) -> None:
+    """Store one utilisation sample and maintain the idle-run start.
+
+    A single sample only says the GPU is quiet *now*. `idle_since` is the
+    start of the unbroken run of quiet samples, so "idle for 40 minutes" is a
+    measurement rather than a guess, and an install that touches CUDA every
+    few minutes never reads as abandoned.
+    """
+    if util is None:
+        return  # not sampled: unknown, not idle
+    inst.gpu_util_pct = util
+    inst.gpu_mem_mb = mem
+    inst.util_at = now
+    inst.idle_since = None if util > IDLE_GPU_PERCENT else (inst.idle_since or now)
+
+
 class IdentifyIn(BaseModel):
     hostname: str | None = None
     machine_key: str | None = None
@@ -190,10 +211,7 @@ def heartbeat(
             inst.bytes_up = r.bytes_up
         if r.bytes_down:
             inst.bytes_down = r.bytes_down
-        if r.gpu_util_pct is not None:
-            inst.gpu_util_pct = r.gpu_util_pct
-            inst.gpu_mem_mb = r.gpu_mem_mb
-            inst.util_at = _now()
+        record_gpu_sample(inst, r.gpu_util_pct, r.gpu_mem_mb, _now())
         if r.logs is not None:
             inst.logs_text = r.logs[-40000:]
             inst.logs_at = _now()

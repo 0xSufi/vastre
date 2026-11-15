@@ -98,6 +98,7 @@ _ADDED_COLUMNS = [
     ("instances", "gpu_util_pct", "FLOAT"),
     ("instances", "gpu_mem_mb", "INTEGER"),
     ("instances", "util_at", "TIMESTAMP WITH TIME ZONE"),
+    ("instances", "idle_since", "TIMESTAMP WITH TIME ZONE"),
 ]
 
 

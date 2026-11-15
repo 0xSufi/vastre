@@ -308,6 +308,10 @@ class Instance(Base):
     gpu_util_pct = Column(Float)
     gpu_mem_mb = Column(Integer)
     util_at = Column(DateTime(timezone=True))
+    # Start of the current run of samples at or below the idle threshold.
+    # NULL = not idle (or never sampled). Turns "quiet at this instant" into
+    # "has done nothing for 40 minutes", which is the question that matters.
+    idle_since = Column(DateTime(timezone=True))
     volume_id = Column(Integer, ForeignKey("volumes.id"))
     volume_mount = Column(String(255))
 
